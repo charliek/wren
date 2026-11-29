@@ -57,8 +57,9 @@
 //! - **Its parts:** what a layout of the view shares is apart from each
 //!   layout's own (`list.rs`: the list's body, rows, selection and keys;
 //!   `board.rs`: the board's columns and their scrolling, with
-//!   `board_keys.rs` its own keys and `card.rs` a card's shape and
-//!   drawing).
+//!   `board_keys.rs` its own keys, `card.rs` a card's shape, drawing and
+//!   clicks, `card_drag.rs` the gesture of a card dragged to another
+//!   column, with no window, and `card_pointer.rs` the app's side of it).
 //!   `build.rs` builds the listing, `controls.rs` is the bar of filters
 //!   and the menus it opens, `menu.rs` the menu over the view, `keys.rs`
 //!   and `clicks.rs` read the view's input, `copies.rs` holds the app's
@@ -78,6 +79,8 @@ mod board;
 mod board_keys;
 mod build;
 mod card;
+mod card_drag;
+mod card_pointer;
 mod clicks;
 mod controls;
 mod copies;

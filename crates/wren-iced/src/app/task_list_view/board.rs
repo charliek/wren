@@ -27,9 +27,15 @@
 //! - **Keys.** A row's keys act on the selected card: Space and the toggle
 //!   chord, S, P, D, E, `+`, `-`, F2, Enter, R and the undo chord. The
 //!   arrows, which move the selection, and ⇧← and ⇧→, which move the card,
-//!   are the board's own ([`super::board_keys`]). A card's clicks and its
-//!   drag are item 12.4's: a card records where it was drawn
-//!   (`Control::Row`, `Control::Cell`) for both.
+//!   are the board's own ([`super::board_keys`]). A card records where it
+//!   was drawn (`Control::Row`, `Control::Cell`).
+//! - **The mouse** (item 12.4). A card takes a row's clicks
+//!   ([`super::card`]), and is dragged to another column: the board is
+//!   wrapped in its pointer's reporter (`crate::card_drag_view`), the
+//!   gesture is [`super::card_drag`]'s and the app's side of it
+//!   [`super::card_pointer`]'s. While a card is dragged the column a
+//!   release would move it to has the accent's border, the card is dimmed
+//!   where it stands, and its ghost follows the pointer.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -43,11 +49,14 @@ use iced::widget::{column, container, responsive, row, scrollable, Space};
 use iced::{Element, Fill, Padding, Size, Task};
 use wren_core::tasks_file::TaskFilters;
 
-use super::card::{self, Advances};
+use super::card::{self, Advances, Face};
+use super::card_drag::{End, Lanes};
+use super::card_pointer::{Held, Pickup};
 use super::{Control, UNDRAWN_HEIGHT};
 use crate::app::task_list::{self, COLUMNS};
 use crate::app::tasks_view::Event;
 use crate::app::{App, Message};
+use crate::card_drag_view::card_drag_area;
 use crate::list_keys::{probe, Press};
 use crate::{chrome, fonts, theme};
 
@@ -112,8 +121,40 @@ impl Frame {
     }
 
     /// How far the board scrolls sideways.
-    fn reach(&self) -> f32 {
+    pub(super) fn reach(&self) -> f32 {
         (self.wide - self.room).max(0.0)
+    }
+
+    /// Where the cards of the column at `column` show in the pane `board`,
+    /// with the board scrolled `x` sideways: its scroller's own rectangle,
+    /// under its head, whatever of it the pane has in sight.
+    pub(super) fn cards_view(
+        &self,
+        board: iced::Rectangle,
+        column: usize,
+        x: f32,
+    ) -> iced::Rectangle {
+        iced::Rectangle {
+            x: board.x + self.lane(column).0 - x + LANE_PAD,
+            y: board.y + PAD + LANE_PAD + HEAD,
+            width: self.column - 2.0 * LANE_PAD + RAIL,
+            height: self.tall,
+        }
+    }
+
+    /// Where the pane `board` and the four columns show in the window,
+    /// with the board scrolled `x` sideways: what a card dragged is over.
+    pub(super) fn lanes(&self, board: iced::Rectangle, x: f32) -> Lanes {
+        Lanes {
+            board,
+            columns: std::array::from_fn(|column| iced::Rectangle {
+                x: board.x + self.lane(column).0 - x,
+                y: board.y + PAD,
+                width: self.column,
+                height: (board.height - 2.0 * PAD).max(0.0),
+            }),
+            gap: GAP,
+        }
     }
 }
 
@@ -176,6 +217,16 @@ pub(in crate::app) struct BoardState {
     /// tasks' lines: a board built again measures only what is new.
     heights: RefCell<(u32, HashMap<String, f32>)>,
     pub(super) advances: Advances,
+    /// The card the pointer holds, and how the last one held was let go.
+    pub(super) drag: Option<Held>,
+    pub(super) ended: Option<End>,
+    /// The card a click selected, which the wrapper's report of that
+    /// press may take up.
+    pub(super) pickup: Option<Pickup>,
+    /// The harness's next click on a card is of no frame: it may select
+    /// a card that is out of sight, as no pointer can.
+    #[cfg(feature = "smoke-test")]
+    pub(in crate::app) unseen_click: bool,
 }
 
 /// How many cards' heights are kept before they are all dropped.
@@ -397,6 +448,15 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Put the board `x` along, as the view's own doing and no scroll of
+    /// the user's: a card dragged near a side of the pane.
+    pub(super) fn put_board(&mut self, x: f32) -> Task<Message> {
+        let board = &mut self.task_list.board;
+        board.x = x;
+        board.put.1 = x;
+        scroll_to(BOARD, x, 0.0)
+    }
+
     /// A column scrolled to `offset`, or with no column the board sideways.
     pub(in crate::app) fn board_scrolled(&mut self, column: Option<usize>, offset: f32) {
         if column.is_some_and(|column| column >= 4) {
@@ -456,6 +516,14 @@ impl App {
     pub(super) fn board_body(&self, filters: &TaskFilters, serial: u64) -> Element<'_, Message> {
         let hide_old = filters.hide_old;
         let board = responsive(move |size| self.board_columns(size, hide_old, serial));
+        let held = self.task_list.board.drag.as_ref();
+        let board = card_drag_area(
+            board,
+            self.card_ghost(),
+            held.is_some(),
+            held.is_some_and(|held| held.drag.is_dragging()),
+            move |event| Message::TaskView(Event::Pointer { serial, event }),
+        );
         probe(board, &self.task_list.drawn, Control::List).into()
     }
 
@@ -486,6 +554,9 @@ impl App {
             _ => true,
         });
         let edited = (list.describe.as_ref()).map(|describe| describe.entry);
+        // A card dragged: where it would go, and which card it is.
+        let target = (list.board.drag.as_ref()).and_then(|held| held.drag.target());
+        let lifted = self.dragged_card();
         let mut lanes = row![].spacing(GAP).height(Fill);
         for (column, status) in COLUMNS.into_iter().enumerate() {
             let rows = (listing.groups.get(column)).map_or(&[][..], |group| &group.rows[..]);
@@ -539,15 +610,28 @@ impl App {
                 } else {
                     Slot::Card(record.note, record.line)
                 };
+                let face = if lifted == Some(entry) {
+                    Face::Lifted
+                } else {
+                    Face::Card
+                };
+                // A card's press area keeps state (item 12.4), and the
+                // keyed column hands a child the widgets that stood at
+                // its place, unasked, where its one splice cannot say
+                // better: a card may get a space's, which have no state.
+                // So each card stands in a column of one, which asks
+                // whether the widgets are a card's before it uses them.
                 cards = cards.push(
                     slot,
-                    container(self.task_card(entry, record, frame.text, tall, serial)).padding(
-                        Padding {
-                            right: RAIL,
-                            bottom: CARD_GAP,
-                            ..Padding::ZERO
-                        },
-                    ),
+                    column![container(
+                        self.task_card(entry, record, frame.text, tall, serial, face)
+                    )
+                    .padding(Padding {
+                        right: RAIL,
+                        bottom: CARD_GAP,
+                        ..Padding::ZERO
+                    })]
+                    .width(Fill),
                 );
             }
             cards = cards.push(
@@ -579,9 +663,14 @@ impl App {
                 .clip(true)
                 .style(move |_| container::Style {
                     background: Some(theme::color(colors.pane).into()),
+                    // The column a release would move the card to.
                     border: iced::Border {
-                        color: theme::color(colors.divider),
-                        width: 1.0,
+                        color: theme::color(if target == Some(column) {
+                            colors.accent
+                        } else {
+                            colors.divider
+                        }),
+                        width: if target == Some(column) { 2.0 } else { 1.0 },
                         radius: 8.0.into(),
                     },
                     ..container::Style::default()

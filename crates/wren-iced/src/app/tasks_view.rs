@@ -587,6 +587,13 @@ pub enum Event {
         instance: u64,
         event: crate::line_field::LineEvent,
     },
+    /// What the board's pointer wrapper reported (`crate::card_drag_view`):
+    /// a press, the motion and the release of a card held, in the batch of
+    /// the view whose serial it carries (`task_list_view/card_pointer.rs`).
+    Pointer {
+        serial: u64,
+        event: crate::card_drag_view::Pointer,
+    },
 }
 
 impl App {

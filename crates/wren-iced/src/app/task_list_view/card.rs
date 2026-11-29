@@ -24,12 +24,20 @@
 //!   wide the priority, the date and the note share a line; in a narrower
 //!   one the note has a line of its own, when there is a priority or a
 //!   date to put before it.
+//! - **Its clicks** are a row's (item 12.4), through the list's click path
+//!   (`clicks.rs`): a press selects the card; on its priority or its date
+//!   it opens the priority menu or the calendar; a right-press opens its
+//!   task menu; a double-click on its description edits it in place. It
+//!   draws no status box, so no click cycles it.
+//! - **Its faces** ([`Face`]). Dragged, a card is dimmed where it stands,
+//!   and drawn once more under the pointer, as a ghost that takes no click
+//!   and records no place (`card_pointer.rs`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use iced::widget::{column, container, row, Space};
+use iced::widget::{column, container, mouse_area, row, Space};
 use iced::{Element, Fill, Shrink};
 use unicode_segmentation::UnicodeSegmentation;
 use wren_core::tasks::TaskRecord;
@@ -37,11 +45,12 @@ use wren_markdown::date::Parsed;
 use wren_markdown::status::StatusType;
 
 use super::list::{box_face, due_cell, note_source, row_box};
-use super::{Cell, Control};
+use super::{Cell, Click, Control};
 use crate::app::task_list::{self, Piece};
+use crate::app::tasks_view::Event;
 use crate::app::{App, Message};
 use crate::ellipsis::{ellipsis, ellipsis_runs};
-use crate::list_keys::probe;
+use crate::list_keys::{keyed as keyed_widget, probe};
 use crate::{fonts, theme};
 
 /// The most lines of its description a card shows.
@@ -366,11 +375,49 @@ pub(super) fn height_of(record: &TaskRecord, width: f32, advances: &Advances) ->
     Shape::of(&words, record, width, &|cluster| advances.of(cluster)).height()
 }
 
+/// How a card is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Face {
+    /// In its column.
+    Card,
+    /// In its column while the pointer drags it: dimmed.
+    Lifted,
+    /// Under the pointer: the card's face, its ink dimmed on a ground
+    /// that hides what is under it, which takes no click and records no
+    /// place.
+    Ghost,
+}
+
+impl Face {
+    /// How opaque its ink is.
+    const fn alpha(self) -> f32 {
+        match self {
+            Self::Card => 1.0,
+            Self::Lifted => 0.4,
+            Self::Ghost => 0.75,
+        }
+    }
+
+    /// How opaque its ground and its edge are: the ghost's are whole, so
+    /// the card under it never reads through its text.
+    const fn ground(self) -> f32 {
+        match self {
+            Self::Card | Self::Ghost => 1.0,
+            Self::Lifted => 0.4,
+        }
+    }
+}
+
 impl App {
     /// The card of the task at `entry`, its text `width` wide and the
     /// whole `tall`, in the batch `serial`. It records where it, its
     /// description, its priority and its date were drawn, as a list's row
-    /// does.
+    /// does, and takes a row's clicks (item 12.4): a press selects it, on
+    /// its priority or its date opens that menu or the calendar, a
+    /// right-press opens its task menu, and a double-click on its
+    /// description edits it. It draws no status box (its column says its
+    /// status), so no click on it cycles. The press that selects it is
+    /// also where the pointer takes it to drag (`card_pointer.rs`).
     pub(super) fn task_card<'a>(
         &'a self,
         entry: usize,
@@ -378,20 +425,34 @@ impl App {
         width: f32,
         tall: f32,
         serial: u64,
+        face: Face,
     ) -> Element<'a, Message> {
         let colors = self.definition.colors;
         let list = &self.task_list;
         let today = self.today();
+        let generation = list.generation;
+        let ghost = face == Face::Ghost;
         let finished = record.status.is_finished();
         let selected = (list.selected.as_ref()).is_some_and(|selected| selected.entry == entry);
         let keyed = selected && list.focus.is_none() && self.task_view_has_keys();
+        let ink = move |rgb| theme::color(rgb).scale_alpha(face.alpha());
         let color = |run: Run| {
-            theme::color(match run {
+            ink(match run {
                 _ if finished => colors.completed,
                 Run::Text => colors.text,
                 Run::Owner => colors.owner,
                 Run::Missing => colors.faint,
             })
+        };
+        let click = move |click: Click| Message::TaskView(Event::Click { serial, click });
+        // The ghost is no card of the board's: where it is drawn is not
+        // where its card is.
+        let placed = |content: Element<'a, Message>, control: Control| -> Element<'a, Message> {
+            if ghost {
+                content
+            } else {
+                probe(content, &list.drawn, control).into()
+            }
         };
         let words = Words::of(record);
         let shape = Shape::of(&words, record, width, &|cluster| {
@@ -399,7 +460,7 @@ impl App {
         });
         let shown = shape.lines.len();
         let description: Element<'a, Message> = match (list.describe.as_ref())
-            .filter(|describe| describe.entry == entry)
+            .filter(|describe| describe.entry == entry && !ghost)
         {
             // The field takes the description's room, whatever its lines.
             Some(describe) => container(self.describe_field(describe, serial, [0, 4]))
@@ -420,14 +481,36 @@ impl App {
                     let text = ellipsis_runs(runs, TEXT, color(Run::Text)).strikethrough(finished);
                     block = block.push(container(text).height(LINE).clip(true));
                 }
-                block.into()
+                if ghost {
+                    block.into()
+                } else {
+                    // The click history behind a double-click is this
+                    // card's in this listing, as a row's is.
+                    keyed_widget(
+                        mouse_area(block)
+                            .on_press(click(Click::Select { generation, entry }))
+                            .on_double_click(click(Click::Describe { generation, entry })),
+                        (generation, entry),
+                    )
+                    .into()
+                }
             }
         };
-        let description = probe(
-            description,
-            &list.drawn,
-            Control::Cell(entry, Cell::Description),
-        );
+        let description = placed(description, Control::Cell(entry, Cell::Description));
+        // A part of the card that opens something of its own.
+        let cell = |content: Element<'a, Message>, cell: Cell| -> Element<'a, Message> {
+            if ghost {
+                return content;
+            }
+            let area = mouse_area(content)
+                .on_press(click(Click::Cell {
+                    generation,
+                    entry,
+                    cell,
+                }))
+                .interaction(iced::mouse::Interaction::Pointer);
+            placed(area.into(), Control::Cell(entry, cell))
+        };
 
         let mut leads = row![].spacing(8).align_y(iced::Center);
         let mut led = false;
@@ -439,33 +522,29 @@ impl App {
             let label = ellipsis(
                 format!("{} {}", level.glyph(), level.name()),
                 META_TEXT,
-                theme::color(colors.muted),
+                ink(colors.muted),
             )
             .width(Shrink);
-            leads = leads.push(probe(
-                label,
-                &list.drawn,
-                Control::Cell(entry, Cell::Priority),
-            ));
+            leads = leads.push(cell(label.into(), Cell::Priority));
             led = true;
         }
-        if let Some(cell) = due_cell(record, today) {
-            let (ink, font) = match cell.look {
+        if let Some(due) = due_cell(record, today) {
+            let (tint, font) = match due.look {
                 "overdue" => (colors.danger, fonts::SEMIBOLD),
                 "invalid" => (colors.danger, fonts::UI),
                 "finished" => (colors.faint, fonts::UI),
                 _ => (colors.muted, fonts::UI),
             };
-            let label = ellipsis(cell.text, META_TEXT, theme::color(ink))
+            let label = ellipsis(due.text, META_TEXT, ink(tint))
                 .font(font)
                 .width(Shrink);
-            leads = leads.push(probe(label, &list.drawn, Control::Cell(entry, Cell::Due)));
+            leads = leads.push(cell(label.into(), Cell::Due));
             led = true;
         }
         let source = ellipsis(
             note_source(record, self.note_title(record.note)),
             META_TEXT,
-            theme::color(colors.faint),
+            ink(colors.faint),
         );
         let line = |content: Element<'a, Message>| {
             container(content)
@@ -522,25 +601,35 @@ impl App {
             .clip(true)
             .style(move |_| {
                 // The ring is the selection's: the accent's while the board
-                // has the keyboard, quieter while it is elsewhere.
-                let (edge, ring) = if keyed {
+                // has the keyboard, quieter while it is elsewhere. The
+                // ghost is the card in the pointer's hand.
+                let (edge, ring) = if keyed || ghost {
                     (colors.accent, 2.0)
                 } else if selected {
                     (colors.selected_border, 2.0)
                 } else {
                     (colors.control_border, 1.0)
                 };
+                let ground = |rgb| theme::color(rgb).scale_alpha(face.ground());
                 container::Style {
-                    background: Some(theme::color(colors.raised).into()),
+                    background: Some(ground(colors.raised).into()),
                     border: iced::Border {
-                        color: theme::color(edge),
+                        color: ground(edge),
                         width: ring,
                         radius: 7.0.into(),
                     },
                     ..container::Style::default()
                 }
             });
-        probe(card, &list.drawn, Control::Row(entry)).into()
+        if ghost {
+            return card.into();
+        }
+        // The hand says a card can be taken, as the prototype's does.
+        let card = mouse_area(card)
+            .on_press(click(Click::Select { generation, entry }))
+            .on_right_press(click(Click::RowMenu { generation, entry }))
+            .interaction(iced::mouse::Interaction::Grab);
+        placed(card.into(), Control::Row(entry))
     }
 }
 

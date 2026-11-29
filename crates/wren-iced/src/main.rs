@@ -1,5 +1,6 @@
 mod app;
 mod board_export;
+mod card_drag_view;
 mod chrome;
 mod cli;
 mod date_field;

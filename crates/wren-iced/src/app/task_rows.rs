@@ -14,6 +14,9 @@
 //!   the due date the calendar; a right-click on a row opens its task menu:
 //!   the editor's rows, then "Open the note at this line" and "Hide tasks
 //!   in <note>".
+//! - **A card moved** to another column of the board (a drop, or the keys
+//!   that move it) is one status write, [`App::move_card_to`], with the
+//!   message "Moved to <Column>".
 //! - **Menus** are the editor's rows (`task_menus.rs`) drawn by the host
 //!   ([`super::host_menu`]) under the row's cell, for the task the row
 //!   showed when they opened. The calendar and the form open over the row
@@ -119,7 +122,8 @@ pub(super) enum What {
     Saved,
     /// The description edited in place.
     Description,
-    /// ⇧← or ⇧→ on a card of the board: the status of its column.
+    /// A card of the board moved to the column of this status: by ⇧← or
+    /// ⇧→, or dropped there.
     Moved(StatusType),
 }
 

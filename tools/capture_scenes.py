@@ -38,7 +38,8 @@ and the scope menu open; then the List | Board switch (item 12.1) with the
 keyboard on it, and the board (item 12.2): its four columns of cards with
 one selected, a card's description edited in place and its status menu,
 the message after ⇧→ moved a card (item 12.3), the board filtered by
-owner with columns empty, and in a pane too narrow
+owner with columns empty, a card dragged over another column and the
+message after its drop (item 12.4), and the board in a pane too narrow
 for it at its left and scrolled sideways; then a row's writes (item 10.4): its status,
 priority and task menus, the calendar and the form over it, the message
 with Undo after a write, and a row held in place under the Open chip after
@@ -544,8 +545,9 @@ def task_layout_scenes(client, shot_here) -> None:
     collapsed, so the pane holds all four columns: each with its count, the
     selected card ringed, an overdue card and the finished ones struck
     through with their dates; a card's description edited in place, and its
-    status menu; and the board filtered by owner, with three columns empty.
-    With the columns back the pane is narrower than four columns of the
+    status menu; the board filtered by owner, with three columns empty;
+    and a card dragged from Open over Doing, then dropped there (item
+    12.4), which is undone. With the columns back the pane is narrower than four columns of the
     least width: the board at its left, then scrolled sideways to its last
     column by selecting a card there. Between them, the message after ⇧→
     moved a card (item 12.3), undone after its scene. The list is put back, so
@@ -610,6 +612,29 @@ def task_layout_scenes(client, shot_here) -> None:
     view(click={"control": "owner"})
     state = view(click={"menu": "Anyone"})
     assert state["shown"] == 12
+    # A card dragged from Open over Doing (item 12.4): dimmed where it
+    # stands, its ghost under the pointer, Doing's border in the accent.
+    # Dropped there it moves at once, with the message and its Undo.
+    wait_for(lambda: card(view(), "Order badges")["bounds"] is not None,
+             timeout=5, description="the card drawn")
+    state = view(drag={"press": {"row": card(view(), "Order badges")["row"]}})
+    # Low enough over Doing's one card that the ghost overlaps its foot,
+    # and hides it: the ghost's ground is whole.
+    under = card(state, "Review the budget @sam")["bounds"]
+    state = view(drag={"move": {"column": 1, "y": under["y"] + under["height"] + 12}})
+    held = state["board"]["drag"]
+    assert held["dragging"] and (held["from"], held["target"]) == (0, 1), held
+    shot_here("task-board-drag")
+    state = view(drag={"release": True})
+    assert state["board"]["drag"] is None and state["board"]["ended"] == "drop", state["board"]
+    assert card(state, "Order badges")["selected"], state["board"]
+    assert [column["count"] for column in state["board"]["columns"]] == [6, 2, 3, 1]
+    notice = client.call("tasks.entry")["notice"]
+    assert notice["text"].startswith("Moved to Doing \u00b7 wrote line") and notice["undo"], notice
+    shot_here("task-board-dropped")
+    state = view(key={"key": "z", "mods": ["mod"]})
+    assert [column["count"] for column in state["board"]["columns"]] == [7, 1, 3, 1]
+    press("r")
     client.call("command.run", {"id": "view.collapse_columns"})
     wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
     state = view()

@@ -110,10 +110,23 @@ impl App {
         if let Some(copy) = &copy {
             self.task_list.copies.push(copy.clone());
         }
+        // Escape puts down a card the pointer holds (item 12.4) and does
+        // nothing else, whatever came before it in its batch: the press
+        // that took the card up is one of those. The batch stays stopped,
+        // and the copy just recorded is the one credit spent.
+        if copy == Some(AppCopy::Escape) && self.card_drag_escape() {
+            self.task_list.stopped = true;
+            return Task::none();
+        }
         // Typed after something opened or was pressed in its batch, or
         // after the view lost the keyboard (the note it opened has it):
         // dropped.
         if self.task_list.stopped || key.after_press || !self.task_view_has_keys() {
+            return Task::none();
+        }
+        // No other key acts while a card is dragged; one held but not
+        // yet dragged is let go, and the key acts.
+        if self.card_drag_key() {
             return Task::none();
         }
         // A held key's repeats toggle nothing and open nothing: a write or

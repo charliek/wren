@@ -58,6 +58,14 @@ impl App {
     /// while the view has the keyboard. After every message, with tasks on.
     /// Returns the scroll that keeps the list's widget where the list is.
     pub(in crate::app) fn sync_task_list(&mut self) -> Task<Message> {
+        let task = self.sync_listing();
+        // A card the pointer holds is held only while the board can
+        // still be dragged on, whatever the message was.
+        self.keep_card_drag();
+        task
+    }
+
+    fn sync_listing(&mut self) -> Task<Message> {
         let Some(scope) = self.task_view().cloned() else {
             self.task_list.menu = None;
             self.task_list.focus = None;
@@ -267,6 +275,9 @@ impl App {
             }
             // An edit whose card the settled board does not build ends.
             self.end_unbuilt_describe(0.0);
+            // A card the pointer holds follows its task into the listing
+            // just built, where the board now stands, or is let go.
+            self.follow_card_drag(new_scope);
             return Task::batch([settled, revealed]);
         }
         let height = self.list_height();

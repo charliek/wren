@@ -73,7 +73,7 @@ impl App {
             }
             return Task::none();
         }
-        if let Event::Click { serial, .. } = event {
+        if let Event::Click { serial, .. } | Event::Pointer { serial, .. } = event {
             self.enter_batch(serial);
         }
         if self.task_view().is_none() || self.dialog.is_some() || self.palette.is_some() {
@@ -126,7 +126,16 @@ impl App {
                     None => Task::none(),
                 }
             }
+            // The board's pointer: a card held, dragged and let go.
+            Event::Pointer { event, .. } => self.card_pointer(event),
             Event::Click { click, .. } => {
+                // A click with a card in the pointer's hand lets go of it,
+                // and one that came while the card was dragged does no
+                // more: it was not aimed at what it would now act on.
+                if self.card_drag_click() {
+                    self.task_list.stopped = true;
+                    return Task::none();
+                }
                 // A press ends what its batch may still do; one after
                 // something opened in the batch, or after another press, is
                 // dropped, but for the second press of a double-click on a
@@ -178,9 +187,18 @@ impl App {
                 if !current(self, generation, entry) {
                     return Task::none();
                 }
+                // A card pressed before any frame showed it where it now
+                // stands (a listing built again, not yet drawn) was aimed
+                // at what the old frame showed: nothing changes.
+                if !self.card_click_stands(entry) {
+                    return Task::none();
+                }
                 self.task_list.selected_in_batch = Some((generation, entry));
                 self.column = Column::Editor;
                 self.task_list.focus = None;
+                // On the board the press may take the card up: where it
+                // shows is read before its selection scrolls anything.
+                self.note_card_click(generation, entry);
                 let task = self.select_entry(entry);
                 Task::batch([task, self.column_focus()])
             }
@@ -204,7 +222,14 @@ impl App {
                 self.column = Column::Editor;
                 self.task_list.focus = None;
                 let selected = self.select_entry(entry);
-                let acted = self.click_cell(entry, cell);
+                // A card draws no status box, so no click on the board
+                // cycles one (item 12.4): its column says its status, and
+                // a drag or the status menu changes it.
+                let acted = if cell == Cell::Box && self.task_list.layout() == Layout::Board {
+                    Task::none()
+                } else {
+                    self.click_cell(entry, cell)
+                };
                 // The calendar the click opened takes the keyboard alone.
                 if self.calendar.is_some() || self.task_form.is_some() {
                     return Task::batch([selected, acted]);

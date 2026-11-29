@@ -22,6 +22,18 @@ move the selected card to the next column, as one line edit whose done and
 cancelled stamps follow, with "Moved to <column>" and Undo. Past the first
 or last column nothing is written; a stale card's move is refused.
 
+The mouse on the board (item 12.4; §11): a card takes a row's clicks (a
+press selects, on its priority or its date opens that menu or the calendar,
+a right-click opens its task menu, a double-click on its description edits
+it) and is dragged between columns. Past a threshold its ghost follows the
+pointer and the column under it has the accent's border; a drop on another
+column is one status write, "Moved to <Column>" with Undo, and a drop on its
+own column or off the board, Escape, the pointer leaving the window and a
+listing that loses its task each end it with nothing written. Near a side of
+a pane narrower than the board, the board scrolls under the card.
+``{"drag": …}`` sends what the board's pointer wrapper reports, and the
+board answers with ``drag``, ``ended`` and each column's ``bounds``.
+
 ``tasks.view`` with ``"list": true`` reports ``layout`` (``"list"`` or
 ``"board"``) and ``board`` (``null`` on the list): its ``columns``, each
 with its ``cards``, and how far it is scrolled sideways. ``rows`` are then
@@ -37,6 +49,7 @@ the design page's day.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -46,7 +59,7 @@ import pytest
 from tools.wrentest.client import RemoteError
 from tools.wrentest.test_editor import engine, selected_engines, xdo  # noqa: F401  (fixture)
 from tools.wrentest import test_gestures as native
-from tools.wrentest.test_gestures import move
+from tools.wrentest.test_gestures import move, point_in
 from tools.wrentest.test_navigation import activate, command, core, gateway, item, navigation, \
     palette, session
 from tools.wrentest.test_setup import artifact_directory
@@ -512,6 +525,29 @@ def selected_card(listing: dict) -> str:
     return chosen[0]
 
 
+def drag(app: WrenApp, **what) -> dict:
+    """What the board's pointer wrapper reports of a card dragged."""
+    return app.client.call("tasks.view", {"drag": what, "list": True})["list"]
+
+
+def laid_out(app: WrenApp, wide: bool = True) -> dict:
+    """The board once every card of it and its columns are drawn: with the
+    browser columns collapsed (*wide*), so the pane holds all four."""
+    press(app, "b")
+    if wide:
+        command(app, "view.collapse_columns")
+
+    def drawn() -> dict | None:
+        listing = state(app)
+        board = listing["board"]
+        fits = board["room"] >= board["width"]
+        ready = fits == wide and all(column["bounds"] for column in board["columns"]) and all(
+            card["bounds"] for column in board["columns"] for card in column["cards"]
+            if card["built"])
+        return listing if ready else None
+    return wait_for(drawn, timeout=5, description="the board drawn")
+
+
 def notice(app: WrenApp) -> dict | None:
     return app.client.call("tasks.entry")["notice"]
 
@@ -605,6 +641,431 @@ def test_a_stale_cards_move_is_refused(tmp_path: Path, engine: str) -> None:
         assert "Draft the Q1 plan" not in [row["description"] for row in listing["rows"]]
 
 
+def standup(root: Path) -> str:
+    return (root / STANDUP).read_text(encoding="utf-8")
+
+
+def written(root: Path, text: str) -> None:
+    """Wait until the Standup note holds exactly *text* on disk: a note open
+    under the view is written by its editor and saved by autosave."""
+    wait_for(lambda: standup(root) == text, timeout=10, description="Standup.md as written")
+
+
+BADGES = "- [ ] Order badges 🔺"
+
+
+def test_a_card_dragged_to_another_column_moves_with_a_message_and_undo(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+        assert listing["board"]["drag"] is None and listing["board"]["ended"] is None
+        # The press selects the card and holds it; nothing shows of a drag.
+        listing = drag(app, press={"row": card(listing, "Order badges")["row"]})
+        held = listing["board"]["drag"]
+        assert card(listing, "Order badges")["selected"]
+        assert (held["dragging"], held["from"], held["target"], held["ghost"]) == (
+            False, 0, None, None), held
+        assert held["row"] == card(listing, "Order badges")["row"]
+        # Over Doing: dragged, its ghost under the pointer, Doing the target.
+        listing = drag(app, move={"column": 1})
+        held = listing["board"]["drag"]
+        assert (held["dragging"], held["from"], held["target"]) == (True, 0, 1), held
+        ghost, at = held["ghost"], held["at"]
+        assert ghost["x"] <= at["x"] <= ghost["x"] + ghost["width"], held
+        assert ghost["y"] <= at["y"] <= ghost["y"] + ghost["height"], held
+        assert ghost["width"] == card(listing, "Order badges")["bounds"]["width"]
+        lane = listing["board"]["columns"][1]["bounds"]
+        assert lane["x"] <= at["x"] <= lane["x"] + lane["width"], (lane, at)
+        # Over its own column there is no target, and nothing is written.
+        assert drag(app, move={"column": 0})["board"]["drag"]["target"] is None
+        assert standup(root) == before and notice(app) is None
+        listing = drag(app, move={"column": 1})
+        # Dropped: one write, the message with Undo, the card in Doing at
+        # once and still selected.
+        listing = drag(app, release=True)
+        assert listing["board"]["drag"] is None and listing["board"]["ended"] == "drop"
+        saved(root, STANDUP, "- [/] Order badges 🔺\n")
+        assert cards(listing, "doing") == ["Order badges", "Review the budget @sam"]
+        assert cards(listing, "open") == [OPEN[0], *OPEN[2:]]
+        moved = card(listing, "Order badges")
+        assert moved["selected"] and moved["held"], moved
+        shown = notice(app)
+        assert shown["text"] == f"Moved to Doing · wrote line 5 of {STANDUP}" and shown["undo"]
+        # The undo chord puts it back where it stood.
+        listing = press(app, "z", "mod")
+        written(root, before)
+        assert cards(listing, "open") == OPEN
+        assert notice(app)["text"] == f"Undone: Moved to Doing · wrote line 5 of {STANDUP}"
+        # A whole drag in one request: to Done, with its stamp, then to
+        # Cancelled, then back to Open, each one write.
+        row = card(listing, "Order badges")["row"]
+        listing = drag(app, **{"from": row, "to": 2, "steps": 6})
+        assert listing["board"]["ended"] == "drop"
+        written(root, before.replace(BADGES, "- [x] Order badges 🔺 ✅ 2026-11-19"))
+        assert cards(listing, "done")[0] == "Order badges"
+        assert notice(app)["text"] == f"Moved to Done · wrote line 5 of {STANDUP}"
+        listing = wait_for(lambda: (lambda now: now if card(now, "Order badges")["bounds"]
+                                    else None)(state(app)),
+                           timeout=5, description="the card drawn in Done")
+        listing = drag(app, **{"from": card(listing, "Order badges")["row"], "to": 3})
+        written(root, before.replace(BADGES, "- [-] Order badges 🔺 ❌ 2026-11-19"))
+        assert cards(listing, "cancelled")[0] == "Order badges"
+        listing = wait_for(lambda: (lambda now: now if card(now, "Order badges")["bounds"]
+                                    else None)(state(app)),
+                           timeout=5, description="the card drawn in Cancelled")
+        listing = drag(app, **{"from": card(listing, "Order badges")["row"], "to": 0})
+        written(root, before)
+        assert notice(app)["text"] == f"Moved to Open · wrote line 5 of {STANDUP}"
+
+
+def test_a_drop_that_moves_nothing_and_what_ends_a_drag(tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag-ends", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+        row = card(listing, "Order badges")["row"]
+        pane = listing["bounds"]["list"]
+
+        def lift() -> dict:
+            drag(app, press={"row": row})
+            listing = drag(app, move={"column": 1})
+            assert listing["board"]["drag"]["dragging"], listing["board"]
+            return listing
+
+        def down(listing: dict, ended: str) -> None:
+            board = listing["board"]
+            assert board["drag"] is None and board["ended"] == ended, board
+            # The button comes up over Doing: no one's.
+            board = drag(app, release={"column": 1})["board"]
+            assert board["drag"] is None and board["ended"] == ended, board
+            assert standup(root) == before and notice(app) is None
+            assert card(state(app), "Order badges")["selected"]
+
+        # Its own column, off the board, and a press let go where it was.
+        listing = drag(app, **{"from": row, "to": 0})
+        down(listing, "own_column")
+        lift()
+        listing = drag(app, release={"x": pane["x"] + 40, "y": pane["y"] + pane["height"] + 30})
+        down(listing, "outside")
+        # The margin outside the last column is no column, in the pane
+        # though it is: three pixels right of Cancelled.
+        last = lift()["board"]["columns"][3]["bounds"]
+        beside = {"x": last["x"] + last["width"] + 3, "y": last["y"] + last["height"] / 2}
+        assert beside["x"] < pane["x"] + pane["width"], (last, pane)
+        listing = drag(app, move=beside)
+        assert listing["board"]["drag"]["target"] is None, listing["board"]["drag"]
+        down(drag(app, release=True), "outside")
+        drag(app, press={"row": row})
+        down(drag(app, release=True), "click")
+        # Escape puts the card down and does nothing else: the board and
+        # its selection are as they were.
+        lift()
+        listing = press(app, "escape")
+        assert (listing["layout"], listing["focus"]) == ("board", "list")
+        down(listing, "escape")
+        # Held but not yet dragged, Escape puts it down all the same.
+        drag(app, press={"row": row})
+        assert drag(app, move={"column": 0})["board"]["drag"] is not None
+        listing = press(app, "escape")
+        assert (listing["layout"], listing["focus"]) == ("board", "list")
+        down(listing, "escape")
+        # The pointer out of the window, and the window without the keyboard.
+        lift()
+        down(drag(app, leave=True), "pointer_left")
+        lift()
+        down(drag(app, blur=True), "blur")
+        # Another button pressed with the first still down.
+        lift()
+        down(drag(app, interrupt=True), "taken")
+        # While it is dragged no other key acts: not Space, B, S or Enter.
+        lift()
+        for key in ("space", "b", "s", "enter", "right"):
+            listing = press(app, key)
+            board = listing["board"]
+            assert listing["layout"] == "board" and listing["menu"] is None, key
+            assert board["drag"]["dragging"] and board["drag"]["target"] == 1, (key, board)
+        assert standup(root) == before
+        # A click on a control lets go of it, and presses nothing.
+        listing = click(app, control="hide_old")
+        assert listing["filters"]["hide_old"] is True
+        down(listing, "taken")
+        # A key with the card held but not yet dragged lets go and acts.
+        drag(app, press={"row": row})
+        listing = press(app, "s")
+        assert listing["menu"]["for"] == "row_status" and listing["board"]["drag"] is None
+        press(app, "escape")
+        down(state(app), "taken")
+
+
+def test_a_card_takes_a_rows_clicks(tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "card-clicks", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+        legal = card(listing, "Follow up with legal @priya")["row"]
+        # Each part of a card that takes a click of its own is drawn.
+        cells = listing["rows"][legal]["cells"]
+        assert cells["priority"] and cells["due"] and cells["description"], cells
+        assert cells["box"] is None, "a card draws no status box"
+        # The priority: its menu, and its row writes.
+        listing = click(app, cell={"row": legal, "cell": "priority"})
+        assert listing["menu"]["for"] == "row_priority", listing["menu"]
+        assert card(listing, "Follow up with legal @priya")["selected"]
+        listing = click(app, menu="High")
+        saved(root, STANDUP, "- [ ] Follow up with legal @priya ⏫ 📅 2026-11-20")
+        press(app, "z", "mod")
+        written(root, before)
+        # The date: the calendar, over the card.
+        click(app, cell={"row": legal, "cell": "due"})
+        calendar = app.client.call("tasks.calendar")
+        assert calendar["open"] is True and calendar["selected"] == "2026-11-20", calendar
+        app.client.call("tasks.calendar_click", {"target": "outside"})
+        assert app.client.call("tasks.calendar")["open"] is False
+        # A right-click: the task menu.
+        listing = click(app, right=legal)
+        assert listing["menu"]["for"] == "row_task", listing["menu"]
+        press(app, "escape")
+        # A double-click on the description edits it in place.
+        listing = click(app, describe=legal)
+        assert listing["describe"]["text"] == "Follow up with legal @priya"
+        assert listing["board"]["drag"] is None
+        press(app, "escape")
+        # No click cycles a card: one that names a box only selects.
+        badges = card(state(app), "Order badges")["row"]
+        listing = click(app, cell={"row": badges, "cell": "box"})
+        assert card(listing, "Order badges")["selected"]
+        assert standup(root) == before and cards(listing, "open") == OPEN
+
+
+def test_the_board_scrolls_under_a_card_dragged_to_its_side(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag-scroll", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app, wide=False)
+        before = standup(root)
+        board, pane = listing["board"], listing["bounds"]["list"]
+        reach = board["width"] - board["room"]
+        assert reach > 0 and board["x"] == 0, board
+        middle = pane["y"] + pane["height"] / 2
+        drag(app, press={"row": card(listing, "Order badges")["row"]})
+        # Held near the right side, the board scrolls a step for each tick.
+        right = {"x": pane["x"] + pane["width"] - 20, "y": middle}
+        listing = drag(app, move=right)
+        assert listing["board"]["x"] == 0
+        listing = drag(app, tick=25)
+        step = listing["board"]["x"]
+        assert 0 < step <= 22.5, listing["board"]
+        for _ in range(60):
+            listing = drag(app, tick=25)
+        assert listing["board"]["x"] == reach, listing["board"]
+        assert listing["board"]["drag"]["target"] == 3, listing["board"]["drag"]
+        # In the middle of the pane it stays put; at the left it goes back.
+        listing = drag(app, move={"x": pane["x"] + pane["width"] / 2, "y": middle})
+        assert drag(app, tick=25)["board"]["x"] == reach
+        drag(app, move={"x": pane["x"] + 20, "y": middle})
+        for _ in range(60):
+            listing = drag(app, tick=25)
+        assert listing["board"]["x"] == 0
+        assert listing["board"]["drag"]["target"] is None, "its own column"
+        # Scrolled to the last column again and dropped there.
+        drag(app, move=right)
+        for _ in range(60):
+            drag(app, tick=25)
+        listing = drag(app, release=True)
+        assert listing["board"]["ended"] == "drop"
+        written(root, before.replace(BADGES, "- [-] Order badges 🔺 ❌ 2026-11-19"))
+        assert cards(listing, "cancelled")[0] == "Order badges"
+        assert notice(app)["text"] == f"Moved to Cancelled · wrote line 5 of {STANDUP}"
+        # With no card held a tick scrolls nothing.
+        x = listing["board"]["x"]
+        assert drag(app, tick=25)["board"]["x"] == x
+
+
+def test_a_press_takes_only_the_card_the_button_went_down_on(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag-pickup", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+        badges, date = card(listing, "Order badges"), card(listing, "Fix the date")
+        middle = {"x": badges["bounds"]["x"] + badges["bounds"]["width"] / 2,
+                  "y": badges["bounds"]["y"] + badges["bounds"]["height"] / 2}
+        # The button went down on Order badges, and the click was read with
+        # the pointer over Fix the date: selected, and no card taken up.
+        listing = drag(app, press={"row": date["row"], **middle})
+        assert card(listing, "Fix the date")["selected"]
+        assert listing["board"]["drag"] is None, listing["board"]
+        listing = drag(app, move={"column": 2})
+        assert listing["board"]["drag"] is None
+        listing = drag(app, release=True)
+        assert listing["board"]["ended"] is None, listing["board"]
+        assert standup(root) == before and cards(listing, "open") == OPEN
+        # Down on the card clicked: taken.
+        listing = drag(app, press={"row": badges["row"], **middle})
+        assert listing["board"]["drag"]["row"] == badges["row"], listing["board"]
+        assert drag(app, release=True)["board"]["ended"] == "click"
+        # Down on a card's priority or its date, which open things of
+        # their own, and over the card's face when the click was read: the
+        # card's click, and no card taken up.
+        legal = card(state(app), "Follow up with legal @priya")
+        cells = state(app)["rows"][legal["row"]]["cells"]
+        for name in ("priority", "due"):
+            at = cells[name]
+            listing = drag(app, press={"row": legal["row"], "x": at["x"] + at["width"] / 2,
+                                       "y": at["y"] + at["height"] / 2})
+            assert card(listing, "Follow up with legal @priya")["selected"]
+            assert listing["board"]["drag"] is None and listing["menu"] is None, name
+            assert app.client.call("tasks.calendar")["open"] is False
+            assert drag(app, release=True)["board"]["ended"] == "click", "the last card held"
+        # A press no card's click came with (a second press in a batch,
+        # its click refused; a scrollbar) takes up none, and what it
+        # carries writes nothing.
+        listing = drag(app, press=middle)
+        assert listing["board"]["drag"] is None
+        drag(app, move={"column": 1})
+        listing = drag(app, release=True)
+        assert listing["board"]["ended"] == "click", "the last card held"
+        assert standup(root) == before and cards(listing, "open") == OPEN
+        assert notice(app) is None
+
+
+def test_the_column_lit_is_the_column_written_and_another_scope_ends_a_drag(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag-geometry", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app, wide=False)
+        before = standup(root)
+        board = listing["board"]
+        reach = board["width"] - board["room"]
+        assert reach >= 120, board
+        drag(app, press={"row": card(listing, "Order badges")["row"]})
+        listing = drag(app, move={"column": 1})
+        held = listing["board"]["drag"]
+        assert held["target"] == 1, held
+        # The board scrolled sideways as far as it goes under a pointer
+        # that stays put: the target is the column under it now, with no
+        # pointer report.
+        listing = app.client.call("tasks.view", {"scroll": {"x": reach},
+                                                 "list": True})["list"]
+        under = [index for index, column in enumerate(listing["board"]["columns"])
+                 if column["bounds"]["x"] <= held["at"]["x"]
+                 < column["bounds"]["x"] + column["bounds"]["width"]]
+        assert under and under != [1], (under, listing["board"])
+        assert listing["board"]["drag"]["target"] == under[0], listing["board"]["drag"]
+        assert listing["board"]["drag"]["at"] == held["at"]
+        # Let go there: the column lit is the one written.
+        listing = drag(app, release=True)
+        assert listing["board"]["ended"] == "drop"
+        status = listing["board"]["columns"][under[0]]
+        assert "Order badges" in [entry["description"] for entry in status["cards"]], status
+        assert notice(app)["text"] == f"Moved to {status['label']} · wrote line 5 of {STANDUP}"
+        press(app, "z", "mod")
+        written(root, before)
+        press(app, "r")
+
+        # A card dragged on a group's board, and the workspace's board
+        # shown in its place, which lists the card too: the drag ends, and
+        # the release moves nothing.
+        listing = show(app, "group", "Work/Meetings")
+        listing = laid_out(app, wide=False)
+        drag(app, press={"row": card(listing, "Order badges")["row"]})
+        assert drag(app, move={"column": 1})["board"]["drag"]["target"] == 1
+        listing = show(app)
+        assert listing["layout"] == "board"
+        assert listing["board"]["drag"] is None and listing["board"]["ended"] == "taken"
+        assert "Order badges" in cards(listing, "open")
+        shown = notice(app)
+        listing = drag(app, release={"column": 1})
+        assert listing["board"]["ended"] == "taken"
+        assert standup(root) == before and notice(app) == shown
+        assert "Order badges" in cards(listing, "open")
+
+
+def test_a_listing_built_again_under_a_card_keeps_it_or_lets_it_go(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "drag-rebuild", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+        drag(app, press={"row": card(listing, "Order badges")["row"]})
+        held = drag(app, move={"column": 1})["board"]["drag"]
+        # Two tasks written above it from outside: the watcher builds the
+        # listing again, and the card held is still Order badges.
+        theirs = before.replace("# Standup\n\n",
+                                "# Standup\n\n- [ ] Aardvark first 🔺\n- [/] Bring the cables\n")
+        (root / STANDUP).write_text(theirs, encoding="utf-8")
+
+        def followed() -> dict | None:
+            listing = state(app)
+            return listing if "Aardvark first" in cards(listing, "open") else None
+        listing = wait_for(followed, timeout=10, description="the watcher reads the note")
+        now = listing["board"]["drag"]
+        assert now is not None and now["dragging"] and now["target"] == 1, listing["board"]
+        assert now["row"] == card(listing, "Order badges")["row"] != held["row"]
+        listing = drag(app, release=True)
+        assert listing["board"]["ended"] == "drop"
+        written(root, theirs.replace(BADGES, "- [/] Order badges 🔺"))
+        assert notice(app)["text"] == f"Moved to Doing · wrote line 7 of {STANDUP}"
+        press(app, "z", "mod")
+        written(root, theirs)
+        # Deleted from outside while it is dragged: the drag ends, and the
+        # release writes nothing.
+        listing = wait_for(lambda: (lambda now: now if card(now, "Order badges")["bounds"]
+                                    else None)(state(app)),
+                           timeout=5, description="the card drawn in Open")
+        drag(app, press={"row": card(listing, "Order badges")["row"]})
+        assert drag(app, move={"column": 1})["board"]["drag"]["dragging"]
+        gone = theirs.replace(BADGES + "\n", "")
+        (root / STANDUP).write_text(gone, encoding="utf-8")
+        listing = wait_for(
+            lambda: (lambda now: now if now["board"]["drag"] is None else None)(state(app)),
+            timeout=10, description="the watcher drops the task")
+        assert listing["board"]["ended"] == "gone", listing["board"]
+        assert "Order badges" not in cards(listing, "open")
+        shown = notice(app)
+        listing = drag(app, release={"column": 1})
+        assert listing["board"]["ended"] == "gone"
+        assert standup(root) == gone and notice(app) == shown
+
+        # Two lines that read alike, the first held: deleted from outside,
+        # its twin comes to stand on its very line, which proves nothing.
+        # Highest, so both stand near the top of Open, in sight.
+        twin = "- [ ] Call the venue 🔺\n"
+        twins = gone + twin + twin
+        (root / STANDUP).write_text(twins, encoding="utf-8")
+
+        def both() -> dict | None:
+            listing = state(app)
+            found = [entry for entry in listing["board"]["columns"][0]["cards"]
+                     if entry["description"] == "Call the venue"]
+            return listing if len(found) == 2 and all(e["bounds"] for e in found) else None
+        listing = wait_for(both, timeout=10, description="the twins listed and drawn")
+        first = min((entry for entry in listing["board"]["columns"][0]["cards"]
+                     if entry["description"] == "Call the venue"), key=lambda e: e["line"])
+        drag(app, press={"row": first["row"]})
+        assert drag(app, move={"column": 1})["board"]["drag"]["dragging"]
+        (root / STANDUP).write_text(gone + twin, encoding="utf-8")
+        listing = wait_for(
+            lambda: (lambda now: now if now["board"]["drag"] is None else None)(state(app)),
+            timeout=10, description="the watcher reads the note")
+        assert listing["board"]["ended"] == "gone", listing["board"]
+        left = [entry for entry in listing["board"]["columns"][0]["cards"]
+                if entry["description"] == "Call the venue"]
+        assert [entry["line"] for entry in left] == [first["line"]], "on the held one's line"
+        listing = drag(app, release={"column": 1})
+        assert standup(root) == gone + twin
+        assert listing["board"]["ended"] == "gone"
+
+
 @pytest.mark.parametrize("off_engine", sorted({"classic", *selected_engines()}))
 def test_with_tasks_off_there_is_no_command_key_or_file(tmp_path: Path, off_engine: str) -> None:
     root = workspace(tmp_path)
@@ -617,6 +1078,8 @@ def test_with_tasks_off_there_is_no_command_key_or_file(tmp_path: Path, off_engi
             app.client.call("shortcut", {"id": "tasks.toggle_board"})
         with pytest.raises(RemoteError, match="Tasks are off"):
             app.client.call("tasks.view", {"click": {"layout": "board"}})
+        with pytest.raises(RemoteError, match="Tasks are off"):
+            app.client.call("tasks.view", {"drag": {"press": {"row": 0}}})
         menus = app.client.call("menu.get")["menus"]
         assert not [entry for menu in menus for entry in menu["items"]
                     if entry.get("key") == "tasks.toggle_board"]
@@ -734,3 +1197,139 @@ def test_native_shift_right_moves_a_card_and_the_mod_chords(tmp_path: Path, engi
         xdo("key", "--window", window, "--clearmodifiers", native_mod("z"))
         saved(root, ROADMAP, line)
         assert selected_card(state(app)) == "Draft the Q1 plan"
+
+
+@pytest.mark.native_x11
+def test_native_a_card_dragged_from_open_to_doing_and_its_clicks(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "native-drag", engine) as app:
+        root = workspace(tmp_path)
+        windows = xdo("search", "--onlyvisible", "--pid", str(app.pid)).splitlines()
+        assert len(windows) == 1, windows
+        window = windows[0]
+        xdo("windowfocus", "--sync", window)
+        show(app)
+        listing = laid_out(app)
+        before = standup(root)
+
+        def board() -> dict:
+            return state(app)["board"]
+
+        def glide(start: tuple[int, int], end: tuple[int, int], steps: int = 8) -> None:
+            for step in range(1, steps + 1):
+                move(window, (round(start[0] + (end[0] - start[0]) * step / steps),
+                              round(start[1] + (end[1] - start[1]) * step / steps)))
+
+        badges = point_in(card(listing, "Order badges")["bounds"], vertical=0.3)
+        doing = point_in(listing["board"]["columns"][1]["bounds"], vertical=0.6)
+        # Pressed and carried to Doing: the press selects and holds the
+        # card, the motion drags it, and Doing is where it would go.
+        move(window, badges)
+        xdo("mousedown", "1")
+        try:
+            wait_for(lambda: board()["drag"] is not None, timeout=5,
+                     description="the press holds the card")
+            assert not board()["drag"]["dragging"]
+            assert card(state(app), "Order badges")["selected"]
+            glide(badges, doing)
+
+            def carried() -> dict | None:
+                held = board()["drag"]
+                there = held and abs(held["at"]["x"] - doing[0]) <= 1 \
+                    and abs(held["at"]["y"] - doing[1]) <= 1
+                return held if there else None
+            held = wait_for(carried, timeout=5, description="the card carried to Doing")
+            assert held["dragging"] and (held["from"], held["target"]) == (0, 1), held
+            ghost = held["ghost"]
+            assert ghost["x"] <= doing[0] <= ghost["x"] + ghost["width"], held
+            assert ghost["y"] <= doing[1] <= ghost["y"] + ghost["height"], held
+            assert standup(root) == before
+        finally:
+            xdo("mouseup", "1")
+        saved(root, STANDUP, "- [/] Order badges 🔺\n")
+        wait_for(lambda: cards(state(app), "doing")[0] == "Order badges", timeout=5,
+                 description="the card in Doing")
+        assert board()["drag"] is None and board()["ended"] == "drop"
+        assert notice(app)["text"] == f"Moved to Doing · wrote line 5 of {STANDUP}"
+        assert card(state(app), "Order badges")["selected"]
+        # The undo chord, as the board reads it after a drop.
+        xdo("key", "--window", window, "--clearmodifiers", native_mod("z"))
+        wait_for(lambda: standup(root) == before, timeout=5, description="the move undone")
+
+        # Carried over Doing and put down with Escape: the release after
+        # it is no drop.
+        def drawn(description: str) -> dict:
+            return wait_for(lambda: card(state(app), description)["bounds"], timeout=5,
+                            description=f"{description} drawn")
+        badges = point_in(drawn("Order badges"), vertical=0.3)
+        move(window, badges)
+        xdo("mousedown", "1")
+        try:
+            wait_for(lambda: board()["drag"] is not None, timeout=5,
+                     description="the press holds the card")
+            glide(badges, doing)
+            wait_for(lambda: (board()["drag"] or {}).get("target") == 1, timeout=5,
+                     description="the card dragged over Doing")
+            xdo("key", "--window", window, "Escape")
+            wait_for(lambda: board()["drag"] is None, timeout=5,
+                     description="Escape puts the card down")
+            assert board()["ended"] == "escape"
+        finally:
+            xdo("mouseup", "1")
+        time.sleep(0.3)
+        assert board()["ended"] == "escape" and standup(root) == before
+        assert state(app)["layout"] == "board" and cards(state(app), "open") == OPEN
+
+        # Carried over Doing's ground, and the right button clicked there
+        # with the left still down: the card is put down, no menu opens,
+        # and the left button's release moves nothing.
+        badges = point_in(drawn("Order badges"), vertical=0.3)
+        move(window, badges)
+        xdo("mousedown", "1")
+        try:
+            wait_for(lambda: board()["drag"] is not None, timeout=5,
+                     description="the press holds the card")
+            glide(badges, doing)
+            wait_for(lambda: (board()["drag"] or {}).get("target") == 1, timeout=5,
+                     description="the card dragged over Doing")
+            xdo("click", "3")
+            wait_for(lambda: board()["drag"] is None, timeout=5,
+                     description="a second button puts the card down")
+            assert board()["ended"] == "taken"
+        finally:
+            xdo("mouseup", "1")
+        time.sleep(0.3)
+        assert board()["ended"] == "taken" and standup(root) == before
+        assert state(app)["menu"] is None and cards(state(app), "open") == OPEN
+
+        # A right-click on a card opens its task menu.
+        move(window, point_in(drawn("Fix the date"), vertical=0.3))
+        xdo("click", "3")
+        menu = wait_for(lambda: state(app)["menu"], timeout=5,
+                        description="a right-click opens the task menu")
+        assert menu["for"] == "row_task", menu
+        assert card(state(app), "Fix the date")["selected"]
+        xdo("key", "--window", window, "Escape")
+        wait_for(lambda: state(app)["menu"] is None, timeout=5, description="Escape closes it")
+        # A click on a card's priority opens the priority menu, and holds
+        # no card.
+        legal = state(app)["rows"][card(state(app), "Follow up with legal @priya")["row"]]
+        move(window, point_in(legal["cells"]["priority"]))
+        xdo("click", "1")
+        menu = wait_for(lambda: state(app)["menu"], timeout=5,
+                        description="a click on the priority opens its menu")
+        assert menu["for"] == "row_priority", menu
+        assert board()["drag"] is None
+        xdo("key", "--window", window, "Escape")
+        wait_for(lambda: state(app)["menu"] is None, timeout=5, description="Escape closes it")
+        # A double-click on a description edits it in place.
+        move(window, point_in(legal["cells"]["description"]))
+        xdo("click", "--repeat", "2", "--delay", "60", "1")
+        field = wait_for(lambda: state(app)["describe"], timeout=5,
+                         description="a double-click opens the field")
+        assert field["text"] == "Follow up with legal @priya", field
+        assert board()["drag"] is None
+        xdo("key", "--window", window, "Escape")
+        wait_for(lambda: state(app)["describe"] is None, timeout=5,
+                 description="Escape closes the field")
+        assert standup(root) == before
