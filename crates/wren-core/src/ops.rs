@@ -169,13 +169,15 @@ pub enum Event {
     /// Undoing it expects `after` there and writes `before`. `twinned` is
     /// the print of the note's task lines as written when line `line` has
     /// a twin in them now ([`task_write::twinned_at`]), which what changes
-    /// the task next, its undo too, carries.
+    /// the task next, its undo too, carries. `prints` are the prints of
+    /// the note's task lines as the write found them and as it left them.
     TaskLineWritten {
         note: NoteId,
         line: usize,
         before: String,
         after: String,
         twinned: Option<task_write::TasksPrint>,
+        prints: (task_write::TasksPrint, task_write::TasksPrint),
     },
     /// [`Op::EditTaskSwitch`] changed the front matter of a note that is
     /// not open from `before` to `after`
@@ -972,10 +974,12 @@ impl Session {
                     })));
                 }
                 let text = write.apply(source);
+                let (left, twinned) = task_write::prints_at(&text, write.line);
                 let written = Event::TaskLineWritten {
                     note,
                     line: write.line,
-                    twinned: task_write::twinned_at(&text, write.line),
+                    twinned,
+                    prints: (write.print, left),
                     before: write.before,
                     after: write.after,
                 };

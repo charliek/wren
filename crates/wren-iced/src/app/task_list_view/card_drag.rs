@@ -17,8 +17,9 @@
 //!   and source line ([`RowKey`]), so a listing built again under it can
 //!   never make it drop another task: a task that was the only one of its
 //!   note to read as it does is found again as the only one, on its line
-//!   or another; one with a twin only while every line that reads so
-//!   stands where it stood; anything else ends the gesture ([`follow`]).
+//!   or another; one picked up beside a twin only while its note's task
+//!   lines all read as they did then; anything else ends the gesture
+//!   ([`follow`]).
 //! - **Near an edge** of the pane a wider board scrolls sideways under the
 //!   card, faster the nearer ([`edge_speed`]).
 
@@ -95,18 +96,24 @@ pub(in crate::app) fn edge_speed(at: Point, board: Rectangle) -> f32 {
     }
 }
 
-/// The line the task on `line` is on now. `twins` are the lines of the
-/// tasks of its note that read as it does, its own among them, when it was
-/// last found, and `lines` those lines now.
+/// The line the task picked up on `line` is on now. `lines` are the lines
+/// of the tasks of its note that read as it does now, its own among them.
+/// `listed` is `None` for a task that was the only one to read so when it
+/// was picked up; for one picked up beside a twin it says whether its
+/// note's task lines all still read as they did then (the print its write
+/// carries, `RowTarget::twinned`).
 ///
-/// A task that was the only one is the only one now, wherever it stands.
-/// One with a twin is itself only while every such line stands where it
-/// stood: a twin that goes may leave the other on this very line, and two
-/// lines that read alike cannot be told apart. Anything else is no answer.
-pub(in crate::app) fn follow(line: usize, twins: &[usize], lines: &[usize]) -> Option<usize> {
-    match (twins, lines) {
-        (&[_], &[now]) => Some(now),
-        (before, now) if before.len() > 1 && before == now => Some(line),
+/// A task that was the only one is the only one now, wherever it stands:
+/// with a second that reads so, neither can be told from the other. One
+/// picked up beside a twin is itself only on its own line, in its note as
+/// it was listed: a twin that goes may leave the other on this very line,
+/// and two that change places with what stands between them leave every
+/// such line where it stood, so the lines alone prove nothing. Anything
+/// else is no answer.
+pub(in crate::app) fn follow(line: usize, listed: Option<bool>, lines: &[usize]) -> Option<usize> {
+    match (listed, lines) {
+        (None, &[now]) => Some(now),
+        (Some(true), lines) if lines.contains(&line) => Some(line),
         _ => None,
     }
 }
@@ -248,11 +255,11 @@ impl CardDrag {
         }
     }
 
-    /// The listing was built again and has the task on `line`, in the
-    /// column `column`: where it stands now is what a drop is measured
-    /// against.
-    pub(in crate::app) fn found(&mut self, line: usize, column: usize, lanes: &Lanes) {
-        self.key.line = line;
+    /// The listing was built again and has the task as `key` names it
+    /// there (its line, and the text read on it), in the column `column`:
+    /// where it stands now is what a drop is measured against.
+    pub(in crate::app) fn found(&mut self, key: RowKey, column: usize, lanes: &Lanes) {
+        self.key = key;
         self.from = column;
         self.refresh(lanes);
     }
@@ -474,23 +481,27 @@ mod tests {
     #[test]
     fn a_rebuild_follows_the_task_or_lets_it_go() {
         // The only one to read so, on its line still or moved in its note.
-        assert_eq!(follow(3, &[3], &[3]), Some(3));
-        assert_eq!(follow(3, &[3], &[5]), Some(5));
+        assert_eq!(follow(3, None, &[3]), Some(3));
+        assert_eq!(follow(3, None, &[5]), Some(5));
         // Gone.
-        assert_eq!(follow(3, &[3], &[]), None);
+        assert_eq!(follow(3, None, &[]), None);
         // Two now read as it did: which is it cannot be told, though one
         // stands on its line.
-        assert_eq!(follow(3, &[3], &[5, 9]), None);
-        assert_eq!(follow(3, &[3], &[3, 4]), None);
-        // With a twin it is itself only while both stand where they stood.
-        assert_eq!(follow(3, &[3, 4], &[3, 4]), Some(3));
-        assert_eq!(follow(4, &[3, 4], &[3, 4]), Some(4));
-        // The first of two went, and its twin stands on its line now: the
-        // line is no proof.
-        assert_eq!(follow(3, &[3, 4], &[3]), None);
-        assert_eq!(follow(3, &[3, 7], &[3, 6]), None);
-        assert_eq!(follow(3, &[3, 4], &[3, 4, 9]), None);
-        assert_eq!(follow(3, &[3, 4], &[]), None);
+        assert_eq!(follow(3, None, &[5, 9]), None);
+        assert_eq!(follow(3, None, &[3, 4]), None);
+        // Picked up beside a twin, it is itself only while its note's
+        // task lines all read as they did.
+        assert_eq!(follow(3, Some(true), &[3, 4]), Some(3));
+        assert_eq!(follow(4, Some(true), &[3, 4]), Some(4));
+        // Ring 2's review (astra 1): the twins stand where they stood, and
+        // the note's tasks read otherwise (the two may have changed places
+        // with what stands between them): the lines are no proof.
+        assert_eq!(follow(3, Some(false), &[3, 4]), None);
+        // The first of two went, and its twin stands on its line now, the
+        // only one to read so: it is not taken for a task picked up alone.
+        assert_eq!(follow(3, Some(false), &[3]), None);
+        assert_eq!(follow(3, Some(false), &[3, 6]), None);
+        assert_eq!(follow(3, Some(false), &[]), None);
 
         // The column the listing has the task in is its own, whatever it
         // was at the press: no target there, and its old one is a target.
@@ -498,7 +509,7 @@ mod tests {
         let mut drag = held();
         drag.moved(Point::new(400.0, 300.0), &lanes);
         assert_eq!(drag.target(), Some(1));
-        drag.found(5, 1, &lanes);
+        drag.found(RowKey { line: 5, ..key() }, 1, &lanes);
         assert_eq!((drag.key.line, drag.from, drag.target()), (5, 1, None));
         drag.moved(Point::new(200.0, 300.0), &lanes);
         assert_eq!(drag.target(), Some(0));

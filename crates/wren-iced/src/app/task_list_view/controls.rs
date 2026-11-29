@@ -240,14 +240,19 @@ impl App {
         if filters == before {
             return None;
         }
-        // The rows held move to where the new filters put them.
-        self.task_list.held.clear();
-        self.task_list.describe = None;
-        self.task_list.reveal = true;
-        Some(self.process_core(Op::SetTaskFilters {
+        let outcome = self.process_core(Op::SetTaskFilters {
             scope: item,
             filters,
-        }))
+        });
+        // The rows held move to where the new filters put them, and an
+        // edit in place ends; a change refused (a read-only tasks.toml)
+        // leaves the view as it was, holds and edit too.
+        if self.task_filters(&scope) != before {
+            self.task_list.held.clear();
+            self.task_list.describe = None;
+            self.task_list.reveal = true;
+        }
+        Some(outcome)
     }
 
     /// Show the view's layout `to` gives for the one it shows (item 12.1),
@@ -267,6 +272,9 @@ impl App {
             // Refused: the file is read-only.
             return Some(outcome);
         }
+        // What else its batch holds was typed for the layout that showed:
+        // the other may put another task under the selection.
+        self.task_list.stopped = true;
         self.task_list.menu = None;
         // A control the layout now shown does not draw gives the keyboard
         // back to the body.

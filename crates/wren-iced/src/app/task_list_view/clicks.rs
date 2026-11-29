@@ -73,8 +73,20 @@ impl App {
             }
             return Task::none();
         }
-        if let Event::Click { serial, .. } | Event::Pointer { serial, .. } = event {
-            self.enter_batch(serial);
+        // The pointer's motion enters no batch: it is reported every frame
+        // while a card is held, and a new batch clears the copies still to
+        // come of the keys the view read, so a late copy of a key typed
+        // mid-drag would reach the app. Only its press and its release
+        // need the batch's gate.
+        match &event {
+            Event::Pointer {
+                event: crate::card_drag_view::Pointer::Moved { .. },
+                ..
+            } => {}
+            Event::Click { serial, .. } | Event::Pointer { serial, .. } => {
+                self.enter_batch(*serial);
+            }
+            _ => {}
         }
         if self.task_view().is_none() || self.dialog.is_some() || self.palette.is_some() {
             return Task::none();
@@ -174,23 +186,47 @@ impl App {
         }
     }
 
+    /// The part of a card of the board a click is aimed at, which a frame
+    /// must have drawn where it now stands: the card for a press on it or
+    /// a right-press, its description for a double-click, and the cell for
+    /// a cell's press (a card draws no box, so the card for that).
+    fn card_part(&self, click: &Click) -> Option<Control> {
+        if self.task_list.layout() != Layout::Board {
+            return None;
+        }
+        match *click {
+            Click::Select { entry, .. } | Click::RowMenu { entry, .. } => Some(Control::Row(entry)),
+            Click::Describe { entry, .. } => Some(Control::Cell(entry, Cell::Description)),
+            Click::Cell {
+                entry,
+                cell: Cell::Box,
+                ..
+            } => Some(Control::Row(entry)),
+            Click::Cell { entry, cell, .. } => Some(Control::Cell(entry, cell)),
+            Click::Open { .. } | Click::Control(_) | Click::Layout(_) | Click::Menu(_) => None,
+        }
+    }
+
     /// A click, read in its batch.
     fn task_list_click(&mut self, click: Click) -> Task<Message> {
         let current = |app: &Self, generation: u64, entry: usize| {
             generation == app.task_list.generation && app.task_list.listing.record(entry).is_some()
         };
+        // A card, or a part of one, pressed before any frame showed it
+        // where it now stands (a listing built again, not yet drawn) was
+        // aimed at what the old frame showed: nothing changes, not even
+        // an edit in place.
+        if let Some(part) = self.card_part(&click) {
+            if !self.card_click_stands(part) {
+                return Task::none();
+            }
+        }
         // A click anywhere in the view ends an edit in place, writing
         // nothing, before it does what it does.
         self.task_list.describe = None;
         match click {
             Click::Select { generation, entry } => {
                 if !current(self, generation, entry) {
-                    return Task::none();
-                }
-                // A card pressed before any frame showed it where it now
-                // stands (a listing built again, not yet drawn) was aimed
-                // at what the old frame showed: nothing changes.
-                if !self.card_click_stands(entry) {
                     return Task::none();
                 }
                 self.task_list.selected_in_batch = Some((generation, entry));

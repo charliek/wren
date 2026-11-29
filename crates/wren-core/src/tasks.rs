@@ -1127,9 +1127,24 @@ pub fn read_note(note: NoteId, path: &RelPath, source: &str) -> (Vec<TaskRecord>
     (tasks, hidden)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread asked [`task_lines`] for a note's.
+    static CLASSIFIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has classified a whole note for its task
+/// lines ([`task_lines`]): what a write's cost is counted in.
+#[cfg(test)]
+pub(crate) fn classified() -> u64 {
+    CLASSIFIED.with(std::cell::Cell::get)
+}
+
 /// The lines of `source` that are tasks, in order: those [`read_note`]
 /// gives a record. What a write to a task line checks the line against.
 pub fn task_lines(source: &str) -> Vec<usize> {
+    #[cfg(test)]
+    CLASSIFIED.with(|count| count.set(count.get() + 1));
     if !may_hold_task(source) {
         return Vec::new();
     }

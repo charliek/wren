@@ -87,16 +87,33 @@ impl RowTarget {
         record: &TaskRecord,
         records: impl IntoIterator<Item = &'a TaskRecord>,
     ) -> Self {
-        let note: Vec<(usize, &str)> = (records.into_iter())
-            .filter(|other| other.note == record.note)
-            .map(|task| (task.line, task.source.as_str()))
-            .collect();
-        let twinned = task_write::twinned_in(&note, record.line);
+        let twinned = task_write::twinned_in(&note_lines(record.note, records), record.line);
         Self {
             twinned,
             ..Self::of(record)
         }
     }
+}
+
+/// The task lines of `note` among `records`, each its number and text.
+fn note_lines<'a>(
+    note: NoteId,
+    records: impl IntoIterator<Item = &'a TaskRecord>,
+) -> Vec<(usize, &'a str)> {
+    (records.into_iter())
+        .filter(|record| record.note == note)
+        .map(|task| (task.line, task.source.as_str()))
+        .collect()
+}
+
+/// The print of the task lines of `note` as `records` list them, which
+/// hold every task of the note: what a twinned task's
+/// [`RowTarget::twinned`] is while its note still reads as it was listed.
+pub(super) fn listed_print<'a>(
+    note: NoteId,
+    records: impl IntoIterator<Item = &'a TaskRecord>,
+) -> TasksPrint {
+    TasksPrint::of(note_lines(note, records))
 }
 
 /// What to do to a row's task.
@@ -134,6 +151,11 @@ pub(super) struct RowWrite {
     /// note's tasks as written ([`task_write::twinned_at`]), with which what
     /// changes it next, its undo too, finds it only on its own line.
     pub twinned: Option<TasksPrint>,
+    /// The prints of its note's task lines as the write found them and as
+    /// it left them; `None` when nothing was written. What the view's
+    /// holds of the note's other tasks follow the write by
+    /// (`task_list::holds_follow`).
+    pub prints: Option<(TasksPrint, TasksPrint)>,
 }
 
 impl RowWrite {
@@ -243,6 +265,8 @@ pub(super) enum Seen {
         after: String,
         /// The note's print as written, when the task has a twin there.
         twinned: Option<TasksPrint>,
+        /// The note's prints as found and as written.
+        prints: (TasksPrint, TasksPrint),
     },
     Switch {
         before: String,
@@ -318,6 +342,24 @@ impl Writes {
     /// Where the view's hold stood for the write next to undo.
     pub(super) fn stood_newest(&self) -> Option<&Stood> {
         self.undo.last().and_then(|(.., stood)| stood.as_ref())
+    }
+
+    /// Forget every inverse of a task line of `note`, a twinned inverse of
+    /// it having just been refused as changed: which of its lines that read
+    /// alike is whose can no longer be told, and the undos under the one
+    /// refused were each made for the note as the one above it would leave
+    /// it. An older inverse carries no print when its task had no twin as
+    /// written, and its own line gone, it would be found on the one other
+    /// line of its text: a twin, written in its place and reported undone.
+    /// That holds for one that expects another text than the one refused
+    /// too (the task moved there and back, the twin now reading as it did
+    /// between), so all of the note's go, not only those of the same text.
+    /// The note's task switch is no task line, and its undo stays.
+    fn forget_lines_of(&mut self, note: NoteId) {
+        self.undo.retain(|(inverse, ..)| match inverse {
+            Inverse::Line { target, .. } => target.note != note,
+            Inverse::Switch { .. } => true,
+        });
     }
 
     /// The mark of the write next to undo, if there is one. A write
@@ -436,6 +478,9 @@ impl App {
     /// found changed, the write is forgotten, so the next undo is of the
     /// one before; an undo that could not run for another reason (the
     /// open note's draft could not be saved) is kept to try again.
+    ///
+    /// A twinned inverse found changed takes with it the older inverses
+    /// of its note's task lines ([`Writes::forget_lines_of`]).
     pub(super) fn undo_task_write(&mut self) -> TaskWrite<Undone> {
         let Some(inverse) = self
             .task_writes
@@ -476,7 +521,19 @@ impl App {
         if settled {
             self.task_writes.undo.pop();
         }
+        if let (Err(refusal), Inverse::Line { target, .. }) = (&result, &inverse) {
+            if refusal.refresh && target.twinned.is_some() {
+                self.task_writes.forget_lines_of(target.note);
+            }
+        }
         TaskWrite { result, gateway }
+    }
+
+    /// Refuse a row's change before anything is read or written, as a row
+    /// whose task changed is refused: what asked for it could not say
+    /// which task it was for.
+    pub(super) fn refuse_row_as_changed(&mut self) -> TaskWrite<RowWrite> {
+        self.task_write_refused(Refusal::stale(task_write::CHANGED))
     }
 
     fn task_write_refused<T>(&mut self, refusal: Refusal) -> TaskWrite<T> {
@@ -620,21 +677,26 @@ impl App {
             open,
             warning,
             twinned: target.twinned,
+            prints: None,
         };
         if open {
             return match self.edit_open_row(target, change, &line_change) {
-                Ok((line, before, after)) => {
+                Ok((line, before, after, found)) => {
                     let gateway =
                         self.finish_action(Disposition::Completed, None, iced::Task::none());
+                    let changed = before != after;
+                    // Read from the editor's text as written.
+                    let (prints, twinned) = if changed {
+                        let (left, twinned) = task_write::prints_at(&self.editor.text(), line);
+                        (Some((found, left)), twinned)
+                    } else {
+                        (None, target.twinned)
+                    };
                     let write = RowWrite {
                         line,
-                        changed: before != after,
-                        // Read from the editor's text as written.
-                        twinned: if before == after {
-                            target.twinned
-                        } else {
-                            task_write::twinned_at(&self.editor.text(), line)
-                        },
+                        changed,
+                        twinned,
+                        prints,
                         before,
                         after,
                         ..unchanged(None)
@@ -661,9 +723,11 @@ impl App {
                 before,
                 after,
                 twinned,
+                prints,
             }) => Ok(RowWrite {
                 line,
                 twinned,
+                prints: Some(prints),
                 before,
                 after,
                 changed: true,
@@ -688,13 +752,14 @@ impl App {
 
     /// Apply a row's change to the open note's editor. Returns the line
     /// the task is on with its text before and after, which are the same
-    /// when nothing changes.
+    /// when nothing changes, and the print of the note's task lines as
+    /// the change found them.
     fn edit_open_row(
         &mut self,
         target: &RowTarget,
         change: &RowChange,
         line_change: &LineChange,
-    ) -> Result<(usize, String, String), Refusal> {
+    ) -> Result<(usize, String, String, TasksPrint), Refusal> {
         let started = Instant::now();
         let source = self.editor.text();
         let plan = task_write::plan_listed_line(
@@ -706,7 +771,7 @@ impl App {
         )
         .map_err(|refused| Refusal::of(refused, task_write::CHANGED))?;
         if !plan.changes() {
-            return Ok((plan.line, plan.before, plan.after));
+            return Ok((plan.line, plan.before, plan.after, plan.print));
         }
         // The view first: taking it gives a double click's selection its
         // bounds, which planning at the selection would otherwise move.
@@ -738,7 +803,7 @@ impl App {
             return Err(Refusal::blocked("The editor could not make that change"));
         }
         self.text_changed(started);
-        Ok((plan.line, plan.before, plan.after))
+        Ok((plan.line, plan.before, plan.after, plan.print))
     }
 
     fn apply_switch(&mut self, note: NoteId, change: &SwitchChange) -> TaskWrite<SwitchWrite> {
@@ -1468,6 +1533,176 @@ mod tests {
             assert_eq!(undo(&mut app).unwrap_err(), stale(), "{kind:?}");
             assert_eq!(app.editor.text(), DELETED, "{kind:?}: the twin is left");
         }
+    }
+
+    /// Ring 2's judge, finding 2 (a regression against ring 1): a twinned
+    /// inverse refused as changed takes with it the older inverses of its
+    /// note's task lines. The judge's sequence: `- [ ] same`
+    /// is moved to Doing (no twin yet, so its undo carries no print), then
+    /// `- [x] same` beside it is moved to Doing too (twins now, its undo
+    /// twinned); the first one's line is reworded, and undo is asked for
+    /// twice. The second's undo is refused, the note's tasks having
+    /// changed; the first's would then find its own line gone and the
+    /// second on the one other line of its text, and write that: the wrong
+    /// task, its done date lost, reported undone. In the open note and in
+    /// a closed one, on both engines; another note's undos are kept.
+    #[test]
+    fn a_twinned_undo_refused_takes_the_older_undos_of_its_note_with_it() {
+        const NOTE: &str = "# T\n\n- [ ] same\n- [x] same \u{2705} 2026-11-10\n";
+        const MOVED: &str = "# T\n\n- [/] same\n- [/] same\n";
+        const REWORDED: &str = "# T\n\n- [/] same, reworded\n- [/] same\n";
+        let doing = change(Change::SetStatus('/'));
+        for (directory, mut app) in engines_with(NOTE, NOTE) {
+            let kind = app.editor.backend();
+            // B, closed, then A, open: each task moved to Doing, the
+            // second's line the twin of the first's once written.
+            for title in ["B", "A"] {
+                let first = listed_row(&app, title, 2);
+                let wrote = app.write_task_row(&first, &doing).result.unwrap();
+                assert_eq!(wrote.twinned, None, "{kind:?} {title}: no twin yet");
+                let second = listed_row(&app, title, 3);
+                let wrote = app.write_task_row(&second, &doing).result.unwrap();
+                assert!(wrote.twinned.is_some(), "{kind:?} {title}: twins now");
+            }
+            assert_eq!(app.editor.text(), MOVED, "{kind:?}");
+            assert_eq!(on_disk(&directory, "B"), MOVED, "{kind:?}");
+            assert_eq!(app.task_writes.undo.len(), 4, "{kind:?}");
+            // A, open: the first one's line reworded in the editor.
+            app.editor.move_cursor(at(2, "- [/] same".len()));
+            let _ = app.update(paste(", reworded"));
+            assert_eq!(app.editor.text(), REWORDED, "{kind:?}");
+            assert_eq!(undo(&mut app).unwrap_err(), stale(), "{kind:?}");
+            assert_eq!(app.editor.text(), REWORDED, "{kind:?}");
+            // The first one's undo went with it; B's two are kept.
+            assert_eq!(app.task_writes.undo.len(), 2, "{kind:?}");
+            let left = |app: &App| -> Vec<NoteId> {
+                (app.task_writes.undo.iter())
+                    .map(|(inverse, ..)| match inverse {
+                        Inverse::Line { target, .. } => target.note,
+                        Inverse::Switch { note, .. } => *note,
+                    })
+                    .collect()
+            };
+            assert_eq!(left(&app), [note(&app, "B"); 2], "{kind:?}");
+            // B, closed: the first one's line reworded on disk.
+            std::fs::write(file(&directory, "B"), REWORDED).unwrap();
+            assert_eq!(undo(&mut app).unwrap_err(), stale(), "{kind:?}");
+            assert!(!app.can_undo_task_write(), "{kind:?}");
+            assert_eq!(
+                undo(&mut app).unwrap_err(),
+                Refusal::blocked("Nothing to undo"),
+                "{kind:?}"
+            );
+            assert_eq!(on_disk(&directory, "B"), REWORDED, "{kind:?}");
+            assert_eq!(app.editor.text(), REWORDED, "{kind:?}");
+        }
+    }
+
+    /// The fix round's review, finding 1: the older undos go whatever text
+    /// they expect, not only those of the text refused. A is moved to
+    /// Doing and back to Open, then B beside it is set to Open, a twin of
+    /// A now (its undo twinned); B is changed to Doing outside. B's undo
+    /// is refused. Had only A's undo of the same text (Open, back to
+    /// Doing) gone with it, A's first undo would be next: it expects A's
+    /// Doing line, finds B the one line that reads so, and opens B. In the
+    /// open note and in a closed one, on both engines; a hide of the same
+    /// note is no task line's undo, and stays.
+    #[test]
+    fn a_twinned_undo_refused_forgets_older_undos_of_any_text() {
+        const NOTE: &str = "# T\n\n- [ ] same\n- [x] same \u{2705} 2026-11-10\n";
+        const TWINS: &str = "# T\n\n- [ ] same\n- [ ] same\n";
+        const OUTSIDE: &str = "# T\n\n- [ ] same\n- [/] same\n";
+        let status = |symbol: char| change(Change::SetStatus(symbol));
+        for (directory, mut app) in engines_with(NOTE, NOTE) {
+            let kind = app.editor.backend();
+            for title in ["B", "A"] {
+                let hidden = app.set_note_tasks_hidden(note(&app, title), true);
+                assert!(hidden.result.is_ok(), "{kind:?} {title}");
+                assert!(undo(&mut app).is_ok(), "{kind:?} {title}: shown again");
+                let hidden = app.set_note_tasks_hidden(note(&app, title), true);
+                let front = hidden.result.unwrap().after;
+                let shown = app.set_note_tasks_hidden(note(&app, title), false);
+                assert!(shown.result.is_ok(), "{kind:?} {title}");
+                let _ = front;
+                let a = listed_row(&app, title, 2);
+                let doing = app.write_task_row(&a, &status('/')).result.unwrap();
+                let back = app.write_task_row(&doing.target(), &status(' '));
+                assert_eq!(back.result.unwrap().twinned, None, "{kind:?} {title}");
+                let b = listed_row(&app, title, 3);
+                let opened = app.write_task_row(&b, &status(' ')).result.unwrap();
+                assert!(opened.twinned.is_some(), "{kind:?} {title}: twins now");
+            }
+            assert_eq!(app.editor.text(), TWINS, "{kind:?}");
+            assert_eq!(on_disk(&directory, "B"), TWINS, "{kind:?}");
+            // Two switch writes and three line writes for each note.
+            assert_eq!(app.task_writes.undo.len(), 10, "{kind:?}");
+            // A, open: B's line changed to Doing in the editor.
+            app.editor.move_cursor(Cursor {
+                position: Position { line: 3, column: 4 },
+                selection: Some(Position { line: 3, column: 3 }),
+            });
+            let _ = app.update(paste("/"));
+            assert_eq!(app.editor.text(), OUTSIDE, "{kind:?}");
+            assert_eq!(undo(&mut app).unwrap_err(), stale(), "{kind:?}");
+            assert_eq!(app.editor.text(), OUTSIDE, "{kind:?}");
+            // A's three line undos are gone, its two switch undos kept;
+            // B's five are as they were.
+            let lines_of = |app: &App, title: &str| {
+                let of = note(app, title);
+                (app.task_writes.undo.iter())
+                    .filter(|(inverse, ..)| {
+                        matches!(inverse, Inverse::Line { target, .. } if target.note == of)
+                    })
+                    .count()
+            };
+            assert_eq!((lines_of(&app, "A"), lines_of(&app, "B")), (0, 3));
+            assert_eq!(app.task_writes.undo.len(), 7, "{kind:?}");
+            // What is next is A's switch (tasks shown again): it undoes,
+            // and no task line of A was written.
+            let undone = undo(&mut app).unwrap();
+            assert!(matches!(undone, Undone::Switch(_)), "{kind:?}");
+            assert!(app.editor.text().ends_with(&OUTSIDE[5..]), "{kind:?}");
+            assert!(undo(&mut app).is_ok(), "{kind:?}: the other switch");
+            assert_eq!(app.editor.text(), OUTSIDE, "{kind:?}");
+            // B, closed: its second line changed to Doing on disk.
+            std::fs::write(file(&directory, "B"), OUTSIDE).unwrap();
+            assert_eq!(undo(&mut app).unwrap_err(), stale(), "{kind:?}");
+            assert_eq!(lines_of(&app, "B"), 0, "{kind:?}");
+            assert_eq!(app.task_writes.undo.len(), 2, "{kind:?}");
+            assert_eq!(on_disk(&directory, "B"), OUTSIDE, "{kind:?}");
+        }
+    }
+
+    /// An untwinned inverse refused as changed takes nothing with it, and
+    /// neither does a twinned one that undoes: ring 1's undo is as it was.
+    #[test]
+    fn only_a_twinned_undo_refused_forgets_older_undos() {
+        const NOTE: &str = "# T\n\n- [ ] same\n- [x] same \u{2705} 2026-11-10\n";
+        let doing = change(Change::SetStatus('/'));
+        let (directory, mut app) = fixture_with(ON, A, NOTE);
+        let first = listed_row(&app, "B", 2);
+        assert!(app.write_task_row(&first, &doing).result.is_ok());
+        let second = listed_row(&app, "B", 3);
+        assert!(app.write_task_row(&second, &doing).result.is_ok());
+        // The twinned one undone: the older one is still there to undo.
+        assert!(undo(&mut app).is_ok());
+        assert_eq!(app.task_writes.undo.len(), 1);
+        assert!(undo(&mut app).is_ok());
+        assert_eq!(on_disk(&directory, "B"), NOTE);
+        // Two untwinned writes that leave different texts, the newer one's
+        // line reworded on disk: its refusal leaves the older.
+        let first = listed_row(&app, "B", 2);
+        assert!(app.write_task_row(&first, &doing).result.is_ok());
+        let second = listed_row(&app, "B", 3);
+        let cancelled = change(Change::SetStatus('-'));
+        let wrote = app.write_task_row(&second, &cancelled).result.unwrap();
+        assert_eq!(wrote.twinned, None);
+        let text = on_disk(&directory, "B").replace("- [-] same", "- [-] same, reworded");
+        std::fs::write(file(&directory, "B"), &text).unwrap();
+        assert_eq!(undo(&mut app).unwrap_err(), stale());
+        assert_eq!(app.task_writes.undo.len(), 1);
+        assert!(undo(&mut app).is_ok());
+        assert!(on_disk(&directory, "B").starts_with("# T\n\n- [ ] same\n- [-] same, reworded"));
     }
 
     /// Review of item 12.3 (second), finding 3: a write can change what

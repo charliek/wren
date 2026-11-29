@@ -43,6 +43,12 @@
 //!   rows built, or the user scrolls the list, the edit ends, writing
 //!   nothing. The write itself
 //!   expects the line the row listed, so a task changed since is refused.
+//! - **Beside a twin** (another task line of its note that reads the
+//!   same) when the field opens, the field's write is the twinned one: on
+//!   its own line, in its note as listed, and a rebuild that finds that
+//!   note's task lines changed ends the edit. A rebuild that first shows
+//!   a twin beside a task that had none ends it too. In the list and on
+//!   the board alike.
 //! - **Letters are the field's**, R included: the list's keys wait until
 //!   the field closes.
 //! - **An input method** composes in the field as in any of iced's text
@@ -213,15 +219,34 @@ impl App {
     /// task of its own, as for a held row), and the write goes there too:
     /// the field never shows on one line and writes another. Two such
     /// lines cannot be told apart, and close the field.
+    ///
+    /// A rebuild that finds the task beside a twin it did not have (two
+    /// or more tasks of its note read as it does, where it was the only
+    /// one) closes the field: the twin may have been written in above it
+    /// and stand on its very line. A task that had a twin when the field
+    /// opened is known only while its note's task lines all read as they
+    /// did then: a rebuild that finds them otherwise cannot tell it from
+    /// its twin, and closes the field too. What Enter writes is the task
+    /// as this listing has it ([`RowTarget::listed`]).
     pub(super) fn follow_describe(&mut self, previous: &[TaskRecord]) {
         let list = &mut self.task_list;
         let Some(describe) = &mut list.describe else {
             return;
         };
-        match super::task_list::trace(&describe.key, previous, &list.listing.records) {
-            Some(line) => {
-                describe.key.line = line;
-                describe.target.line = line;
+        let records = &list.listing.records;
+        let followed = super::task_list::trace(&describe.key, previous, records)
+            .map(|found| (found, RowTarget::listed(found, records)))
+            .filter(|(found, listed)| match describe.target.twinned {
+                // It had no twin: with one now, the line it stood on may
+                // be the twin's (written in above it), and proves nothing.
+                None => listed.twinned.is_none(),
+                Some(print) => found.line == describe.key.line && listed.twinned == Some(print),
+            });
+        match followed {
+            Some((found, listed)) => {
+                describe.key = RowKey::of(found);
+                describe.boxed = found.box_at;
+                describe.target = listed;
             }
             None => {
                 list.describe = None;
@@ -1190,16 +1215,14 @@ mod tests {
         select(&mut app, "Order lunch");
         list_batch(&mut app, &[f2()]);
         field_batch(&mut app, &[typed("Order tea")]);
-        // Moved down to line 5, then its twin written on line 3.
+        // Moved down to line 5: the field follows, and Enter writes there.
         rescan(&mut app, "# B\n\nIntro.\n\n- [ ] Order lunch\n");
-        assert_eq!(app.task_list.describe.as_ref().unwrap().key.line, 4);
-        rescan(&mut app, "# B\n\n- [ ] Order lunch\n\n- [ ] Order lunch\n");
         let describe = app.task_list.describe.as_ref().unwrap();
         assert_eq!((describe.key.line, describe.target.line), (4, 4));
         field_batch(&mut app, &[LineEvent::Enter]);
         assert_eq!(
             on_disk(&directory, "B"),
-            "# B\n\n- [ ] Order lunch\n\n- [ ] Order tea\n"
+            "# B\n\nIntro.\n\n- [ ] Order tea\n"
         );
         // A move to two lines at once: no telling which, the field closes.
         rescan(&mut app, "# B\n\n- [ ] Order lunch\n");
@@ -1216,6 +1239,119 @@ mod tests {
             on_disk(&directory, "B"),
             "# B\n\nIntro.\n- [ ] Order lunch\n- [ ] Order lunch\n"
         );
+    }
+
+    /// The fixture's view in the list's layout, or on its board laid out
+    /// with room for every card.
+    fn fixture_in(board: bool) -> (tempfile::TempDir, App) {
+        let (directory, mut app) = fixture();
+        if board {
+            list_batch(&mut app, &[letter("b")]);
+            assert_eq!(app.task_list.layout(), Layout::Board);
+            app.task_list.board.laid_out(iced::Size::new(1000.0, 600.0));
+            let _ = app.update(Message::Tick);
+        }
+        (directory, app)
+    }
+
+    /// Ring 2's review (astra 2, and the fix round's review, finding 2):
+    /// a field open on a task that had no twin ends, writing nothing, at
+    /// the rebuild that first shows two tasks of its note reading as it
+    /// does. The twin may stand under it, or have been written in above
+    /// it and stand on its very line, with the edited task further down:
+    /// no line says which, so none is written. Before ring 2's fixes the
+    /// field stayed and its Enter could reach the twin (by the lone
+    /// task's fallback, or on the line the twin took). In the list and on
+    /// the board.
+    #[test]
+    fn an_edit_whose_task_gains_a_twin_ends() {
+        // The twin under it; and the review's case, the twin written in
+        // above it, on the line the edited task was on.
+        const UNDER: &str = "# B\n\n- [ ] Order lunch\nUnder it.\n\n- [ ] Order lunch\n";
+        const ABOVE: &str = "# B\n\n- [ ] Order lunch\n\n- [ ] Order lunch\n";
+        const ADJACENT: &str = "# B\n\n- [ ] Order lunch\n- [ ] Order lunch\n";
+        for (board, twins) in [false, true]
+            .into_iter()
+            .flat_map(|board| [UNDER, ABOVE, ADJACENT].map(|twins| (board, twins)))
+        {
+            let case = format!("board: {board}, {twins:?}");
+            let (directory, mut app) = fixture_in(board);
+            let b = directory.path().join("workspace/Work/Tasks/B.md");
+            let rescan = |app: &mut App, text: &str| {
+                std::fs::write(&b, text).unwrap();
+                let _ = app.process_core(wren_core::ops::Op::Reconcile);
+                let _ = app.update(Message::Tick);
+            };
+            rescan(&mut app, "# B\n\n- [ ] Order lunch\n");
+            select(&mut app, "Order lunch");
+            list_batch(&mut app, &[f2()]);
+            field_batch(&mut app, &[typed("Order tea")]);
+            let describe = app.task_list.describe.as_ref().expect("the field");
+            assert_eq!((describe.key.line, describe.target.twinned), (2, None));
+            rescan(&mut app, twins);
+            assert_eq!(field_text(&app), None, "{case}");
+            assert!(app.task_view_has_keys(), "{case}");
+            field_batch(&mut app, &[LineEvent::Enter]);
+            assert_eq!(on_disk(&directory, "B"), twins, "{case}");
+            assert!(!app.can_undo_task_write(), "{case}");
+        }
+    }
+
+    /// Ring 2's review (astra 2), the later rebuilds: a field opened on a
+    /// task that has a twin stays only while its note's task lines all
+    /// read as they did. A rebuild that finds another task of that note
+    /// changed ends the edit, though the twins stand where they stood:
+    /// which of them is the edited one is no longer proven. Unchanged, its
+    /// Enter writes the task on its own line. In the list and on the
+    /// board.
+    #[test]
+    fn an_edit_beside_a_twin_ends_when_its_notes_tasks_change() {
+        const TWINS: &str = "# B\n\n- [ ] Order lunch\n- [ ] Call Kim\n- [ ] Order lunch\n";
+        const RETITLED: &str = "# C\n\n- [ ] Order lunch\n- [ ] Call Kim\n- [ ] Order lunch\n";
+        const CHANGED_BESIDE: &str =
+            "# C\n\n- [ ] Order lunch\n- [ ] Call Kim today\n- [ ] Order lunch\n";
+        for board in [false, true] {
+            let case = format!("board: {board}");
+            let (directory, mut app) = fixture_in(board);
+            let b = directory.path().join("workspace/Work/Tasks/B.md");
+            let rescan = |app: &mut App, text: &str| {
+                std::fs::write(&b, text).unwrap();
+                let _ = app.process_core(wren_core::ops::Op::Reconcile);
+                let _ = app.update(Message::Tick);
+            };
+            rescan(&mut app, TWINS);
+            let print = Some(wren_core::task_write::TasksPrint::of_source(TWINS));
+            let open = |app: &mut App| {
+                select(app, "Order lunch");
+                list_batch(app, &[f2()]);
+                field_batch(app, &[typed("Order tea")]);
+                let opened = app.task_list.describe.as_ref().expect("the field");
+                assert_eq!((opened.key.line, opened.target.twinned), (2, print));
+            };
+            open(&mut app);
+            // Text that is no task changed: the note's tasks read as they
+            // did, and the edit goes on.
+            rescan(&mut app, RETITLED);
+            let describe = app.task_list.describe.as_ref().expect("the edit stays");
+            assert_eq!((describe.key.line, describe.target.twinned), (2, print));
+            assert_eq!(field_text(&app).as_deref(), Some("Order tea"), "{case}");
+            // The task between the twins reworded: both stand where they
+            // stood, and the edit ends, writing nothing.
+            rescan(&mut app, CHANGED_BESIDE);
+            assert_eq!(field_text(&app), None, "{case}");
+            field_batch(&mut app, &[LineEvent::Enter]);
+            assert_eq!(on_disk(&directory, "B"), CHANGED_BESIDE, "{case}");
+            assert!(!app.can_undo_task_write(), "{case}");
+            // With nothing changed, Enter writes the twin the field is on.
+            rescan(&mut app, TWINS);
+            open(&mut app);
+            field_batch(&mut app, &[LineEvent::Enter]);
+            assert_eq!(
+                on_disk(&directory, "B"),
+                TWINS.replacen("Order lunch", "Order tea", 1),
+                "{case}"
+            );
+        }
     }
 
     /// CodeRabbit on PR #13: a twin that was a task of its own before

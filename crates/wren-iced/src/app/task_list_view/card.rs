@@ -351,9 +351,19 @@ impl Shape {
 /// How many of `names`, the owners a card's description hides, their row
 /// shows, `width` wide: all of them when they fit, else as many, from the
 /// first, as fit before the "+N" that counts the rest, and never fewer
-/// than one. `measure` is the width of a piece of the row.
+/// than one. `measure` is the width of a piece of the row, the sum of its
+/// characters' as the card's is, so each name is measured once: a card
+/// with hundreds of owners costs no more per frame than their count.
 pub(super) fn owners_shown(names: &[&str], width: f32, measure: &dyn Fn(&str) -> f32) -> usize {
     let width = width - SLACK;
+    let space = measure(" ");
+    // The width of the first `shown` names with the spaces between them.
+    let mut prefix = Vec::with_capacity(names.len() + 1);
+    prefix.push(0.0);
+    for (at, name) in names.iter().enumerate() {
+        let gap = if at == 0 { 0.0 } else { space };
+        prefix.push(prefix[at] + gap + measure(name));
+    }
     (1..=names.len())
         .rev()
         .find(|&shown| {
@@ -363,7 +373,7 @@ pub(super) fn owners_shown(names: &[&str], width: f32, measure: &dyn Fn(&str) ->
             } else {
                 0.0
             };
-            measure(&names[..shown].join(" ")) + count <= width
+            prefix[shown] + count <= width
         })
         .unwrap_or(names.len().min(1))
 }
@@ -784,6 +794,29 @@ mod tests {
         assert_eq!(shown(10.0), 1);
         assert_eq!(owners_shown(&["@a"], 5.0, &wide), 1);
         assert_eq!(owners_shown(&[], 100.0, &wide), 0);
+    }
+
+    /// Ring 2's review, finding 9: the row is fitted from each name's
+    /// width, measured once, not by measuring every prefix again, which
+    /// cost the square of the owners on every frame of a drag.
+    #[test]
+    fn the_hidden_owners_row_measures_each_name_once() {
+        let names: Vec<String> = (0..400).map(|at| format!("@owner{at:03}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let measured = std::cell::Cell::new(0_usize);
+        let wide = |text: &str| {
+            measured.set(measured.get() + text.chars().count());
+            text.chars().count() as f32 * 10.0
+        };
+        // Room for one name and the count after it.
+        assert_eq!(owners_shown(&names, 150.0 + SLACK, &wide), 1);
+        let letters: usize = names.iter().map(|name| name.chars().count()).sum();
+        let counts = names.len() * " +400".len();
+        assert!(
+            measured.get() <= letters + counts + 1,
+            "{} characters measured for {letters} of names",
+            measured.get()
+        );
     }
 
     #[test]

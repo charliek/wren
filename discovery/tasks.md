@@ -438,6 +438,8 @@ Op::EditTaskLine { note, line, expect: String, replace: String }
 
 The editor's undo history is per open note and does not cover a closed note. The rollup keeps its own undo for the actions taken in it, each undone by the reverse `EditTaskLine` with the same check. Decided (§2 item 26): every write shows a message naming the note and line, with Undo, and ⌘Z / Ctrl+Z undoes the view's last change while the view has the keyboard.
 
+An undo entry is frozen when its write is made, with the print of its note's task lines when the task had a twin then (the twinned rule, `discovery/tasks-build.md` §10, items 12.3 and 13.2). A twinned entry refused as changed takes with it the older entries of that note that expect the same text: one of them, recorded before the twin came to read the same, carries no print and would be written at the twin. Whatever later adds a way to make two task lines read the same inherits this.
+
 ### 10.3 `.wren/tasks.toml`
 
 App-managed and beside `.wren/workspace.toml` (`crates/wren-core/src/workspace_state.rs:19`). Inside the workspace, so it travels with it. It holds folder exclusions, each view's remembered filters, and later kanban order (§11). It is a separate file so that `.wren/workspace.toml` stays as it is, the same reason the boards work kept the state file's v1 keys unchanged. With the feature off it is never created.

@@ -317,16 +317,17 @@ impl App {
         .on_press(Message::TaskView(Event::Press));
         // A press on a card of the board may take the card up in the
         // batch that gives the view the keyboard from another column, and
-        // Escape there puts it down (item 12.4): the wrapper built before
-        // that press still reports it. Only then: a palette, a dialog,
-        // the calendar, the form and the field of an edit in place count
-        // their own Escapes.
+        // Escape there puts it down (item 12.4), while a shortcut there is
+        // dropped as typed after a press: the wrapper built before that
+        // press still reports both. Only then: a palette, a dialog, the
+        // calendar, the form and the field of an edit in place count their
+        // own Escapes.
         let elsewhere = self.column != crate::app::columns::Column::Editor
             && self.palette.is_none()
             && self.dialog.is_none()
             && self.calendar.is_none()
             && self.task_form.is_none();
-        let late_escape = filters.layout == Layout::Board && elsewhere && list.describe.is_none();
+        let late = filters.layout == Layout::Board && elsewhere && list.describe.is_none();
         // A description edited in place has the keys in its field.
         list_keys(
             content,
@@ -334,7 +335,7 @@ impl App {
             serial,
             |key| Message::TaskView(Event::Key(key)),
         )
-        .escape_after_press(late_escape)
+        .passing_after_press(late)
         .into()
     }
 

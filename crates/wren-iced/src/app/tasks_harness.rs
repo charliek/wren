@@ -936,13 +936,15 @@ impl App {
                 serial,
                 click: Click::Select { generation, entry },
             }));
-            self.task_list.board.unseen_click = false;
+            self.task_list.board.unseen_click = true;
             let describe = self.update(Message::TaskView(Event::Click {
                 serial,
                 click: Click::Describe { generation, entry },
             }));
+            self.task_list.board.unseen_click = false;
             return Ok(Task::batch([select, describe]));
         } else if let Some(entry) = row("right")? {
+            self.task_list.board.unseen_click = true;
             Click::RowMenu {
                 generation: self.task_list.generation,
                 entry,
@@ -966,6 +968,7 @@ impl App {
                     ))
                 }
             };
+            self.task_list.board.unseen_click = true;
             Click::Cell {
                 generation: self.task_list.generation,
                 entry,

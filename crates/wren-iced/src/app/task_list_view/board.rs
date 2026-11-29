@@ -50,7 +50,7 @@ use iced::{Element, Fill, Padding, Size, Task};
 use wren_core::tasks_file::TaskFilters;
 
 use super::card::{self, Advances, Face};
-use super::card_drag::{End, Lanes};
+use super::card_drag::Lanes;
 use super::card_pointer::{Held, Pickup};
 use super::{Control, UNDRAWN_HEIGHT};
 use crate::app::task_list::{self, COLUMNS};
@@ -217,9 +217,11 @@ pub(in crate::app) struct BoardState {
     /// tasks' lines: a board built again measures only what is new.
     heights: RefCell<(u32, HashMap<String, f32>)>,
     pub(super) advances: Advances,
-    /// The card the pointer holds, and how the last one held was let go.
+    /// The card the pointer holds, and how the last one held was let go
+    /// (for the tests and the harness).
     pub(super) drag: Option<Held>,
-    pub(super) ended: Option<End>,
+    #[cfg(any(test, feature = "smoke-test"))]
+    pub(super) ended: Option<super::card_drag::End>,
     /// The card a click selected, which the wrapper's report of that
     /// press may take up.
     pub(super) pickup: Option<Pickup>,
@@ -244,6 +246,28 @@ impl BoardState {
     pub(in crate::app) fn await_frame(&mut self, wait: bool) {
         self.awaited = wait.then(|| self.frames.get());
     }
+}
+
+/// A card as a child of its column's keyed cards. A card's press area
+/// keeps state (item 12.4), and the keyed column hands a child the widgets
+/// that stood at its place, unasked, where its one splice cannot say
+/// better: a card may get a space's (`Slot::Below`'s), which have no state,
+/// and its first press would panic ("Downcast on stateless state"). So
+/// each card stands in a column of one, which asks whether the widgets are
+/// a card's before it uses them. The lesson for any keyed layout: a keyed
+/// child whose widget keeps state is wrapped so.
+fn card_slot<'a, M: 'a, T, R>(card: Element<'a, M, T, R>) -> Element<'a, M, T, R>
+where
+    T: container::Catalog + 'a,
+    R: iced::advanced::Renderer + 'a,
+{
+    column![container(card).padding(Padding {
+        right: RAIL,
+        bottom: CARD_GAP,
+        ..Padding::ZERO
+    })]
+    .width(Fill)
+    .into()
 }
 
 /// What a child of a column's cards is, for its widgets to be found by
@@ -615,23 +639,9 @@ impl App {
                 } else {
                     Face::Card
                 };
-                // A card's press area keeps state (item 12.4), and the
-                // keyed column hands a child the widgets that stood at
-                // its place, unasked, where its one splice cannot say
-                // better: a card may get a space's, which have no state.
-                // So each card stands in a column of one, which asks
-                // whether the widgets are a card's before it uses them.
                 cards = cards.push(
                     slot,
-                    column![container(
-                        self.task_card(entry, record, frame.text, tall, serial, face)
-                    )
-                    .padding(Padding {
-                        right: RAIL,
-                        bottom: CARD_GAP,
-                        ..Padding::ZERO
-                    })]
-                    .width(Fill),
+                    card_slot(self.task_card(entry, record, frame.text, tall, serial, face)),
                 );
             }
             cards = cards.push(
@@ -1100,6 +1110,65 @@ mod tests {
         assert!(app.task_list.menu.is_some());
     }
 
+    /// Ring 2's review, finding 3: a switch of layout stops the rest of its
+    /// batch, whichever way it is made (`B`, the switch's Enter, a
+    /// configured shortcut): what came after it was typed for the layout
+    /// that showed, and the other may put another task under the
+    /// selection. A shortcut's copy is still spent, and runs nothing.
+    #[test]
+    fn a_layout_switch_stops_the_rest_of_its_batch() {
+        let (directory, mut app) = fixture_with("keybind = mod+j = tasks.toggle_board\n", None);
+        let notes =
+            |directory: &tempfile::TempDir| [STANDUP, ROADMAP].map(|note| on_disk(directory, note));
+        let before = notes(&directory);
+        // `B`, then Space: each way, the layout changes and nothing is
+        // toggled.
+        batch(&mut app, &[letter("b"), named(Named::Space)]);
+        assert_eq!(layout(&app), Layout::Board);
+        batch(&mut app, &[letter("b"), named(Named::Space)]);
+        assert_eq!(layout(&app), Layout::List);
+        // The shortcut, then Space.
+        let toggle = chord(&app, "tasks.toggle_board", "j");
+        batch(&mut app, &[toggle, named(Named::Space)]);
+        assert_eq!(layout(&app), Layout::Board, "switched once");
+        assert!(app.task_list.copies.is_empty(), "its copy spent");
+        // The switch's Enter, then Space, which would press it again.
+        batch(&mut app, &[named(Named::Tab), named(Named::Tab)]);
+        assert_eq!(app.task_list.focus, Some(Control::Layout));
+        batch(&mut app, &[named(Named::Enter), named(Named::Space)]);
+        assert_eq!(layout(&app), Layout::List, "switched once");
+        assert_eq!(notes(&directory), before);
+        assert_eq!(notice(&app), "");
+        // The next batch acts.
+        batch(&mut app, &[named(Named::Space)]);
+        assert_eq!(layout(&app), Layout::Board);
+    }
+
+    /// Ring 2's review, finding 7: a switch refused (a `tasks.toml` of a
+    /// later schema is read-only) changes nothing of the view: the rows
+    /// held stay where they stood, and an edit in place goes on.
+    #[test]
+    fn a_refused_switch_keeps_the_held_rows_and_the_edit() {
+        let (directory, mut app) = fixture_with("", Some("schema_version = 2\n"));
+        let file = tasks_toml(&directory);
+        // A priority lowered: the row is held where it stood.
+        batch(&mut app, &[letter("-")]);
+        let _ = app.update(Message::Tick);
+        assert!(!app.task_list.held.is_empty());
+        batch(&mut app, &[letter("b")]);
+        assert_eq!(layout(&app), Layout::List, "refused");
+        assert!(!app.task_list.held.is_empty(), "still held");
+        // The command, from the field of an edit in place.
+        batch(&mut app, &[press(Key::Named(Named::F2), None)]);
+        assert!(app.task_list.describe.is_some());
+        let _ = app.dispatch(Command::Run(CommandId::ToggleTaskBoard));
+        let _ = app.update(Message::Tick);
+        assert_eq!(layout(&app), Layout::List);
+        assert!(app.task_list.describe.is_some(), "the edit goes on");
+        assert!(!app.task_list.held.is_empty());
+        assert_eq!(tasks_toml(&directory), file);
+    }
+
     /// The macOS View menu's Toggle Task Board follows the command: enabled
     /// while a view shows, greyed otherwise.
     #[test]
@@ -1492,7 +1561,9 @@ mod tests {
         lower(&mut app);
         raise(&mut app);
         assert_eq!(raised(&app), Some(5));
-        batch(&mut app, &[letter("b"), letter("b")]);
+        // A switch stops its batch (ring 2's review, finding 3): one each.
+        batch(&mut app, &[letter("b")]);
+        batch(&mut app, &[letter("b")]);
         assert_eq!(layout(&app), Layout::Board);
         assert_eq!(raised(&app), Some(0));
         // Another scope.
@@ -2025,7 +2096,9 @@ mod tests {
         let _ = app.update(Message::Tick);
         assert_eq!(app.task_list.board.x, frame.reach());
         // A card chosen before that frame is the one brought into sight.
-        batch(&mut app, &[letter("b"), letter("b")]);
+        // A switch stops its batch (ring 2's review, finding 3): one each.
+        batch(&mut app, &[letter("b")]);
+        batch(&mut app, &[letter("b")]);
         pick(&mut app, "Order badges");
         room(&mut app, 520.0, 600.0);
         let _ = app.update(Message::Tick);
@@ -2285,6 +2358,52 @@ mod tests {
         let _ = app.sync_task_list();
         let _ = app.column_tops(&app.board_frame());
         [list, built, frame, start.elapsed()]
+    }
+
+    /// The judge's finding 5 on ring 2: a keyed column hands a child the
+    /// widgets that stood at its place where its splice cannot say better
+    /// (no card built, then one: the card gets `Slot::Below`'s space). A
+    /// card in its column of one ([`super::card_slot`]) makes its own, and
+    /// its press is its click; bare, the press area would read the space's
+    /// stateless widgets and panic ("Downcast on stateless state").
+    #[test]
+    fn a_card_handed_a_spaces_widgets_by_its_column_takes_its_press() {
+        use iced::advanced::widget::Tree;
+        use iced::advanced::{layout, mouse, Layout as Laid, Shell};
+        use iced::widget::{keyed, mouse_area, Space};
+        use iced::{Point, Rectangle};
+        use wren_core::model::NoteId;
+
+        use super::{card_slot, Slot};
+
+        type Built = iced::Element<'static, usize, iced::Theme, ()>;
+        let column = |lines: &[usize]| -> Built {
+            let mut cards = keyed::Column::new().push(Slot::Above, Space::new().height(0.0));
+            for &line in lines {
+                let card = mouse_area(Space::new().width(100.0).height(20.0)).on_press(line);
+                cards = cards.push(Slot::Card(NoteId(1), line), card_slot(card.into()));
+            }
+            cards.push(Slot::Below, Space::new().height(40.0)).into()
+        };
+        let mut tree = Tree::new(column(&[]));
+        let mut cards = column(&[7]);
+        cards.as_widget().diff(&mut tree);
+        let room = Size::new(400.0, 400.0);
+        let node =
+            (cards.as_widget_mut()).layout(&mut tree, &(), &layout::Limits::new(Size::ZERO, room));
+        let mut clicked = Vec::new();
+        let mut shell = Shell::new(&mut clicked);
+        cards.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Laid::new(&node),
+            mouse::Cursor::Available(Point::new(10.0, 10.0)),
+            &(),
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &Rectangle::new(Point::ORIGIN, room),
+        );
+        assert_eq!(clicked, [7]);
     }
 
     /// The board keeps to the list's budget (`perf_task_list_view`): a

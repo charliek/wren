@@ -20,14 +20,16 @@
 //! drops it (drop, don't forward). A report also says whether a mouse
 //! press came before it in the batch.
 //!
-//! **Escape after a press that takes the keyboard** (item 12.4). A press
+//! **Keys after a press that takes the keyboard** (item 12.4). A press
 //! in the view gives the view the keyboard, but the wrapper of that batch
 //! was built before it and is not active, so a key typed after the press
-//! in the same batch is no report. A host that must hear Escape there (the
-//! board, where the press may have taken up a card that Escape puts down)
-//! asks for it with [`ListKeys::escape_after_press`]: a plain Escape after
-//! a press inside the wrapper is then reported in its place, as typed
-//! after a press, though the wrapper is not active. Nothing else is.
+//! in the same batch is no report. A host that must hear the keys that
+//! pass on to the app there (the board, where the press may have taken up
+//! a card that Escape puts down, and where a shortcut must not run under
+//! the card) asks for them with [`ListKeys::passing_after_press`]: a plain
+//! Escape or a shortcut after a press inside the wrapper is then reported
+//! in its place, as typed after a press, though the wrapper is not active,
+//! so the host can drop it and spend the app's copy. Nothing else is.
 
 use std::cell::{Cell, RefCell};
 
@@ -84,7 +86,7 @@ pub fn list_keys<'a, Message, Theme, Renderer>(
         active,
         serial,
         pressed: Cell::new(false),
-        late_escape: false,
+        late: false,
         pressed_inside: Cell::new(false),
         on_key: Box::new(on_key),
     }
@@ -96,20 +98,20 @@ pub struct ListKeys<'a, Message, Theme, Renderer> {
     serial: u64,
     /// A mouse press came in this batch.
     pressed: Cell<bool>,
-    /// While not active, a plain Escape after a press inside the wrapper
-    /// in this batch is still reported.
-    late_escape: bool,
+    /// While not active, a plain Escape or a shortcut after a press
+    /// inside the wrapper in this batch is still reported.
+    late: bool,
     /// A mouse press came in this batch with the pointer over the wrapper.
     pressed_inside: Cell<bool>,
     on_key: Box<dyn Fn(ListKey) -> Message + 'a>,
 }
 
 impl<Message, Theme, Renderer> ListKeys<'_, Message, Theme, Renderer> {
-    /// Report a plain Escape that follows a press inside the wrapper in
-    /// its batch even while the wrapper is not active: the press gave the
-    /// view the keyboard after this wrapper was built.
-    pub fn escape_after_press(mut self, on: bool) -> Self {
-        self.late_escape = on;
+    /// Report a plain Escape or a shortcut that follows a press inside the
+    /// wrapper in its batch even while the wrapper is not active: the press
+    /// gave the view the keyboard after this wrapper was built.
+    pub fn passing_after_press(mut self, on: bool) -> Self {
+        self.late = on;
         self
     }
 }
@@ -175,8 +177,9 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        // Not active, only Escape after a press inside is the host's.
-        let late = !self.active && self.late_escape && self.pressed_inside.get();
+        // Not active, only Escape and the shortcuts after a press inside
+        // are the host's.
+        let late = !self.active && self.late && self.pressed_inside.get();
         if let (
             true,
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -198,7 +201,7 @@ where
             };
             // AltGr's text is no one's here: the view types nothing.
             if !wren_editor::is_alt_graph(key, *physical_key, *modifiers, text.as_deref())
-                && (self.active || press.is_plain_escape())
+                && (self.active || press.is_plain_escape() || press.is_shortcut())
             {
                 let passes = press.is_shortcut() || press.is_plain_escape();
                 shell.publish((self.on_key)(ListKey {
@@ -647,7 +650,7 @@ mod tests {
             7,
             Out::Key,
         )
-        .escape_after_press(late)
+        .passing_after_press(late)
         .into();
         let mut tree = Tree::new(&element);
         let node = element.as_widget_mut().layout(
@@ -731,12 +734,13 @@ mod tests {
     }
 
     /// A wrapper built before the press that gives the view the keyboard
-    /// is not active, and a host that asked still hears a plain Escape
-    /// typed after that press in its batch, as typed after a press: no
-    /// other key, no Escape before the press or after a press elsewhere,
-    /// and nothing for a host that did not ask.
+    /// is not active, and a host that asked still hears a plain Escape or
+    /// a shortcut typed after that press in its batch, as typed after a
+    /// press: no other key, none before the press or after a press
+    /// elsewhere, and nothing for a host that did not ask. Each passes on,
+    /// so the app's copy follows, for the host to spend.
     #[test]
-    fn inactive_it_reports_escape_after_a_press_inside_when_asked() {
+    fn inactive_it_reports_escape_and_shortcuts_after_a_press_inside_when_asked() {
         let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         let escape = || {
             key(
@@ -746,30 +750,36 @@ mod tests {
                 None,
             )
         };
-        let shifted = key(
-            Key::Named(Named::Escape),
-            Code::Escape,
-            Modifiers::CTRL,
-            None,
-        );
+        let palette = || {
+            key(
+                Key::Character("p".into()),
+                Code::KeyP,
+                Modifiers::CTRL,
+                None,
+            )
+        };
         let inside = Point::new(10.0, 10.0);
         let events = [
             escape(),
+            palette(),
             letter("j", Code::KeyJ),
             press.clone(),
             letter("k", Code::KeyK),
-            shifted,
+            palette(),
             escape(),
         ];
         let (messages, captured) = batch_with(false, true, inside, &events);
         assert_eq!(
             reported(&messages),
-            [("Named(Escape)".to_owned(), true, true)],
+            [
+                ("Character(\"p\")".to_owned(), true, true),
+                ("Named(Escape)".to_owned(), true, true),
+            ],
             "{messages:?}"
         );
-        // It passes on, as Escape does: the app's own copy follows.
-        assert_eq!(captured.last(), Some(&false));
-        assert!(!captured[3], "a letter is no one's here");
+        // They pass on: the app's own copies follow.
+        assert_eq!(captured[5..], [false, false]);
+        assert!(!captured[4], "a letter is no one's here");
         // Not asked: nothing, as ever.
         let (messages, _) = batch_with(false, false, inside, &events);
         assert_eq!(reported(&messages), []);
@@ -777,10 +787,13 @@ mod tests {
         let (messages, _) = batch_with(false, true, Point::new(300.0, 300.0), &events);
         assert_eq!(reported(&messages), []);
         // Active, asking changes nothing: each key once.
-        let (messages, _) = batch_with(true, true, inside, &[press, escape()]);
+        let (messages, _) = batch_with(true, true, inside, &[press, palette(), escape()]);
         assert_eq!(
             reported(&messages),
-            [("Named(Escape)".to_owned(), true, true)]
+            [
+                ("Character(\"p\")".to_owned(), true, true),
+                ("Named(Escape)".to_owned(), true, true),
+            ]
         );
     }
 

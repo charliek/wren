@@ -33,6 +33,7 @@ use std::collections::{HashMap, HashSet};
 
 use wren_core::fs_store::RelPath;
 use wren_core::model::NoteId;
+use wren_core::task_write::{self, TasksPrint};
 use wren_core::tasks::TaskRecord;
 use wren_core::tasks_file::{DueBucket, GroupBy, OwnerFilter, PriorityFilter, TaskFilters};
 use wren_markdown::date::{Date, Parsed};
@@ -231,6 +232,43 @@ impl RowKey {
             source: record.source.clone(),
         }
     }
+
+    /// What this task reads as ([`reading`]).
+    pub fn reading(&self) -> Reading<'_> {
+        reading(self.note, self.line, &self.source)
+    }
+
+    /// Whether `record` reads as this task does: it is this task, or a
+    /// twin of it.
+    pub fn reads(&self, record: &TaskRecord) -> bool {
+        reads(record, self.reading())
+    }
+
+    /// Whether `record` is this task as named: on its line, reading as it
+    /// does.
+    pub fn names(&self, record: &TaskRecord) -> bool {
+        record.line == self.line && self.reads(record)
+    }
+}
+
+/// What a task line reads as: its note, and its text as the writer
+/// compares two task lines ([`task_write::compared`]: without the byte
+/// order mark a file's first line may begin with). Two task lines of one
+/// reading read the same, so each may be the other's twin, and only their
+/// places tell them apart. This is the view's one rule for "reads the
+/// same", and the writer's: a text is read with the line it was read on,
+/// so whatever follows a task to another line takes the text found there.
+pub(super) type Reading<'a> = (NoteId, &'a str);
+
+/// The [`Reading`] of the task line `source`, read on `line` of `note`.
+pub(super) fn reading(note: NoteId, line: usize, source: &str) -> Reading<'_> {
+    (note, task_write::compared(line, source))
+}
+
+/// Whether the task `record` reads as `like`: it is that task, or a twin
+/// of it.
+pub(super) fn reads(record: &TaskRecord, like: Reading<'_>) -> bool {
+    reading(record.note, record.line, &record.source) == like
 }
 
 /// A task the view wrote, held where its rows stood when it was first
@@ -254,6 +292,15 @@ pub(super) struct Hold {
     /// ([`relocate_holds`]).
     pub line: usize,
     pub source: String,
+    /// The print of its note's task lines when the view last knew them:
+    /// as its last write to the note left them ([`holds_follow`]), or as
+    /// the list last found them ([`relocate_holds`]). `None` for a write
+    /// that told none.
+    pub print: Option<TasksPrint>,
+    /// Another task line of its note read as it does then. Such a hold is
+    /// its task's only while the note's task lines all read as `print`
+    /// has them ([`relocate_holds`]).
+    pub twinned: bool,
     /// Where each of its rows stood.
     pub places: Vec<Place>,
 }
@@ -269,10 +316,24 @@ pub(super) struct Place {
 }
 
 impl Hold {
+    /// What the task held reads as ([`reading`]).
+    pub fn reading(&self) -> Reading<'_> {
+        reading(self.note, self.line, &self.source)
+    }
+
+    /// Whether this is the hold of the task on `line` that reads as
+    /// `like`.
+    pub fn is_of(&self, line: usize, like: Reading<'_>) -> bool {
+        self.line == line && self.reading() == like
+    }
+
     /// Whether `record` is the task held.
     #[cfg(feature = "smoke-test")]
     pub fn holds(&self, record: &TaskRecord) -> bool {
-        record.note == self.note && record.line == self.line && record.source == self.source
+        self.is_of(
+            record.line,
+            reading(record.note, record.line, &record.source),
+        )
     }
 }
 
@@ -287,7 +348,8 @@ impl Hold {
 /// hold has no place in: it is held where it stands there from now on, so
 /// this write does not move it again, and its old column's place is
 /// forgotten. A task that stood nowhere is not held. `made` counts the
-/// holds made, and numbers a new one.
+/// holds made, and numbers a new one. `print` is the print of the note as
+/// written, and `twinned` whether the task has a twin there.
 pub(super) fn hold_written(
     held: &mut Vec<Hold>,
     made: &mut u64,
@@ -295,13 +357,15 @@ pub(super) fn hold_written(
     (line, was): (usize, &str),
     stood: Vec<Place>,
     (moved, source): (usize, &str),
+    (print, twinned): (Option<TasksPrint>, bool),
 ) {
-    let kept =
-        (held.iter_mut()).find(|hold| hold.note == note && hold.line == line && hold.source == was);
+    let like = reading(note, line, was);
+    let kept = (held.iter_mut()).find(|hold| hold.is_of(line, like));
     match kept {
         Some(hold) => {
             hold.line = moved;
             source.clone_into(&mut hold.source);
+            (hold.print, hold.twinned) = (print, twinned);
             let stands =
                 (stood.iter()).any(|now| hold.places.iter().any(|place| place.group == now.group));
             if !stands && !stood.is_empty() {
@@ -315,10 +379,32 @@ pub(super) fn hold_written(
                 note,
                 line: moved,
                 source: source.to_owned(),
+                print,
+                twinned,
                 places: stood,
             });
         }
         None => {}
+    }
+}
+
+/// The view wrote a task line of `note`, whose task lines read `found`
+/// before the write and `left` after it: each hold of the note that knew
+/// them as `found` knows them as `left` now, so a hold's print follows the
+/// view's own writes, and only a change from outside leaves it behind
+/// ([`relocate_holds`], which then says anew which of them have a twin).
+/// A hold whose print is another's was already behind when the write was
+/// made (the note changed outside, and the list not yet built again): it
+/// stays behind.
+pub(super) fn holds_follow(
+    held: &mut [Hold],
+    note: NoteId,
+    (found, left): (TasksPrint, TasksPrint),
+) {
+    for hold in held {
+        if hold.note == note && hold.print == Some(found) {
+            hold.print = Some(left);
+        }
     }
 }
 
@@ -334,8 +420,8 @@ pub(super) fn stands(
     (line, source): (usize, &str),
     stood: &[Place],
 ) -> Vec<Place> {
-    let hold =
-        (held.iter()).find(|hold| hold.note == note && hold.line == line && hold.source == source);
+    let like = reading(note, line, source);
+    let hold = (held.iter()).find(|hold| hold.is_of(line, like));
     match hold {
         Some(hold)
             if (stood.iter())
@@ -347,27 +433,41 @@ pub(super) fn stands(
     }
 }
 
-/// The line the task `key` named among `previous` (the scope's tasks when
-/// it was named) is on among `current`: its own while it reads there as it
-/// did; else the one line of its note that reads so, when no other task
-/// read so before (that one is a twin, a task of its own, which this one
-/// cannot be told from). `None` once it is gone, or lost among twins: a
-/// task is never taken for another that happens to read the same.
-pub(super) fn trace(
+/// The tasks among `records` that read as `like`: a task and its twins,
+/// in the records' order. The one answer to "which lines of this note
+/// read as this task", for whatever follows a task through a listing
+/// built again: the selection and the description field ([`trace`]), the
+/// held rows ([`relocate_holds`], which gathers the same readings for
+/// many holds in one pass), a write's place in the list shown, and a card
+/// dragged.
+pub(super) fn alike<'a>(
+    records: impl IntoIterator<Item = &'a TaskRecord>,
+    like: Reading<'_>,
+) -> Vec<&'a TaskRecord> {
+    (records.into_iter())
+        .filter(|record| reads(record, like))
+        .collect()
+}
+
+/// The task `key` named among `previous` (the scope's tasks when it was
+/// named), found among `current`: on its own line while it reads there as
+/// it did; else on the one line of its note that reads so, when no other
+/// task read so before (that one is a twin, a task of its own, which this
+/// one cannot be told from). `None` once it is gone, or lost among twins:
+/// a task is never taken for another that happens to read the same.
+pub(super) fn trace<'a>(
     key: &RowKey,
     previous: &[TaskRecord],
-    current: &[TaskRecord],
-) -> Option<usize> {
-    let twin = |record: &&TaskRecord| record.note == key.note && record.source == key.source;
-    let lines: Vec<usize> = (current.iter().filter(twin))
-        .map(|record| record.line)
-        .collect();
-    if lines.contains(&key.line) {
-        return Some(key.line);
+    current: &'a [TaskRecord],
+) -> Option<&'a TaskRecord> {
+    let like = key.reading();
+    let now = alike(current, like);
+    if let Some(own) = now.iter().copied().find(|record| record.line == key.line) {
+        return Some(own);
     }
-    let others = (previous.iter().filter(twin)).any(|record| record.line != key.line);
-    match lines.as_slice() {
-        &[line] if !others => Some(line),
+    let others = (previous.iter()).any(|record| reads(record, like) && record.line != key.line);
+    match now.as_slice() {
+        &[one] if !others => Some(one),
         _ => None,
     }
 }
@@ -378,6 +478,16 @@ pub(super) fn trace(
 /// before (that one is another task, which the held one cannot be told
 /// from). A task that cannot be traced is let go. One pass over each list,
 /// whatever the number held.
+///
+/// A hold knows its note's task lines by their print, which the view's
+/// own writes carry forward ([`holds_follow`]). While the note reads as
+/// the hold knows it, nothing but the view has written it: the task is on
+/// its line, and whether it has a twin is read afresh. Once the note reads
+/// otherwise, another program changed it, and beside a twin a line proves
+/// nothing, its own included: a hold whose task had a twin is let go (the
+/// first of two deleted, the second stands on its line), and so is one
+/// that has a twin now. Any other is traced as above, and knows the note
+/// as it reads now.
 pub(super) fn relocate_holds<'a>(
     held: &mut Vec<Hold>,
     previous: &'a [TaskRecord],
@@ -386,40 +496,70 @@ pub(super) fn relocate_holds<'a>(
     if held.is_empty() {
         return;
     }
-    type Lines<'a> = HashMap<(NoteId, &'a str), Vec<usize>>;
-    let (now, before) = {
-        let wanted: HashSet<(NoteId, &str)> = (held.iter())
-            .map(|hold| (hold.note, hold.source.as_str()))
-            .collect();
-        let gather = |records: &mut dyn Iterator<Item = &'a TaskRecord>| {
-            let mut lines: Lines<'a> = HashMap::new();
+    // Each held task's reading, with the tasks that read so: [`alike`],
+    // for every hold at once.
+    type Alike<'a> = HashMap<Reading<'a>, Vec<&'a TaskRecord>>;
+    let (now, before, prints) = {
+        let wanted: HashSet<Reading<'_>> = held.iter().map(Hold::reading).collect();
+        // The task lines of the held tasks' notes, for their prints now.
+        let mut lines: HashMap<NoteId, Vec<(usize, &'a str)>> =
+            (held.iter()).map(|hold| (hold.note, Vec::new())).collect();
+        let mut gather = |records: &mut dyn Iterator<Item = &'a TaskRecord>, now: bool| {
+            let mut alike: Alike<'a> = HashMap::new();
             for record in records {
-                let key = (record.note, record.source.as_str());
-                if wanted.contains(&key) {
-                    lines.entry(key).or_default().push(record.line);
+                let like = reading(record.note, record.line, &record.source);
+                if wanted.contains(&like) {
+                    alike.entry(like).or_default().push(record);
+                }
+                if let Some(lines) = lines.get_mut(&record.note).filter(|_| now) {
+                    lines.push((record.line, &record.source));
                 }
             }
-            lines
+            alike
         };
         let mut current = current;
-        (gather(&mut current), gather(&mut previous.iter()))
+        let now = gather(&mut current, true);
+        let before = gather(&mut previous.iter(), false);
+        let prints: HashMap<NoteId, TasksPrint> = (lines.into_iter())
+            .map(|(note, lines)| (note, TasksPrint::of(lines)))
+            .collect();
+        (now, before, prints)
     };
     held.retain_mut(|hold| {
-        let key = (hold.note, hold.source.as_str());
-        let found = now.get(&key).map_or(&[][..], Vec::as_slice);
-        if found.contains(&hold.line) {
-            return true;
-        }
-        let others = (before.get(&key).into_iter().flatten())
-            .filter(|&&line| line != hold.line)
-            .count();
-        match found {
-            [line] if others == 0 => {
-                hold.line = *line;
-                true
+        let print = prints.get(&hold.note).copied();
+        // Where it is now: its own line, or the one line it is traced to,
+        // with the text read there.
+        let traced = {
+            let like = hold.reading();
+            let found = now.get(&like).map_or(&[][..], Vec::as_slice);
+            let twinned = found.len() > 1;
+            let own = found.iter().any(|record| record.line == hold.line);
+            if hold.print.is_some() && hold.print == print && own {
+                // As the view left the note: the task, where it is.
+                hold.twinned = twinned;
+                return true;
             }
-            _ => false,
-        }
+            if hold.twinned || twinned {
+                return false;
+            }
+            if own {
+                hold.print = print;
+                return true;
+            }
+            let others =
+                (before.get(&like).into_iter().flatten()).any(|record| record.line != hold.line);
+            match found {
+                [one] if !others => Some((one.line, one.source.as_str())),
+                _ => None,
+            }
+        };
+        let Some((line, source)) = traced else {
+            return false;
+        };
+        hold.line = line;
+        source.clone_into(&mut hold.source);
+        hold.print = print;
+        true
     });
 }
 
@@ -519,19 +659,16 @@ impl Listing {
     ) -> Self {
         // A board shows every status: its chips are hidden, and unread.
         let any_status = matches!(shape, Shape::Board);
-        let mut holds: HashMap<(NoteId, usize, &str), &Hold> = HashMap::new();
+        let mut holds: HashMap<(usize, Reading<'_>), &Hold> = HashMap::new();
         for hold in held {
-            holds
-                .entry((hold.note, hold.line, hold.source.as_str()))
-                .or_insert(hold);
+            holds.entry((hold.line, hold.reading())).or_insert(hold);
         }
         let hold_of = |record: &TaskRecord| {
             if holds.is_empty() {
                 return None;
             }
-            holds
-                .get(&(record.note, record.line, record.source.as_str()))
-                .copied()
+            let like = reading(record.note, record.line, &record.source);
+            holds.get(&(record.line, like)).copied()
         };
         let mut chip_counts = [0; 4];
         let mut owners: Vec<(String, String)> = Vec::new();
@@ -808,8 +945,7 @@ impl Listing {
             let Entry::Row { group, record } = *entry else {
                 continue;
             };
-            let record = &self.records[record];
-            if record.note != key.note || record.line != key.line || record.source != key.source {
+            if !key.names(&self.records[record]) {
                 continue;
             }
             if near.is_some_and(|near| self.groups[group].key == *near) {
@@ -824,12 +960,11 @@ impl Listing {
     /// line and text; else the same note and text, nearest the line; else
     /// none. Within the group `near` when that group holds it.
     pub fn find(&self, key: &RowKey, near: Option<&GroupKey>) -> Option<usize> {
+        let like = key.reading();
         let matches = |exact: bool| {
             self.rows().filter(move |&index| {
                 let record = self.record(index).expect("a row");
-                record.note == key.note
-                    && record.source == key.source
-                    && (!exact || record.line == key.line)
+                reads(record, like) && (!exact || record.line == key.line)
             })
         };
         let in_group = |index: &usize| match (near, self.entries[*index]) {
@@ -1429,6 +1564,9 @@ mod tests {
         };
         let before = read("- [ ] Alpha\n- [ ] Twin\n- [ ] Beta\n- [ ] Twin\n");
         let key = |line: usize| RowKey::of(&before[line]);
+        let trace = |key: &RowKey, previous: &[TaskRecord], current: &[TaskRecord]| {
+            trace(key, previous, current).map(|record| record.line)
+        };
         // On its line, whatever else reads the same.
         assert_eq!(trace(&key(1), &before, &before), Some(1));
         assert_eq!(trace(&key(3), &before, &before), Some(3));
@@ -1460,6 +1598,188 @@ mod tests {
         assert!(
             listing.find(&elsewhere, None).is_some(),
             "the nearest that reads so"
+        );
+    }
+
+    /// Ring 2's judge, finding 3: one rule for "reads the same", the
+    /// writer's ([`task_write::compared`]): a task on a file's first line
+    /// behind a byte order mark and one without it on another line are
+    /// twins, for the selection and the field ([`trace`]), the held rows
+    /// ([`relocate_holds`]) and a row found again ([`Listing::find`]).
+    #[test]
+    fn a_byte_order_mark_never_tells_twins_apart() {
+        let read = |text: &str| {
+            wren_core::tasks::read_note(NoteId(9), &RelPath::new("a.md").unwrap(), text).0
+        };
+        let traced = |key: &RowKey, previous: &[TaskRecord], current: &[TaskRecord]| {
+            trace(key, previous, current).map(RowKey::of)
+        };
+        let twins = read("\u{feff}- [ ] Twin\n- [ ] Twin\n- [ ] Other\n");
+        let (first, second) = (RowKey::of(&twins[0]), RowKey::of(&twins[1]));
+        assert_eq!(first.source, "\u{feff}- [ ] Twin", "as the index reads it");
+        assert_ne!(first.source, second.source);
+        assert_eq!(first.reading(), second.reading());
+        assert!(first.reads(&twins[1]) && second.reads(&twins[0]));
+        assert!(first.names(&twins[0]) && !first.names(&twins[1]));
+        let lines = |like: Reading<'_>, records: &[TaskRecord]| -> Vec<usize> {
+            (alike(records, like).iter())
+                .map(|record| record.line)
+                .collect()
+        };
+        assert_eq!(lines(first.reading(), &twins), [0, 1]);
+        assert_eq!(lines(second.reading(), &twins), [0, 1]);
+
+        // The second moved down and the first reworded: the one line that
+        // reads so may be either of the two that did, and is no one's.
+        let one = read("\u{feff}- [ ] First\n\n- [ ] Twin\n- [ ] Other\n");
+        assert_eq!(traced(&second, &twins, &one), None);
+        assert_eq!(traced(&first, &twins, &one), None);
+        // A task behind the mark that had no twin is followed off the
+        // first line, and named there by the text read there, mark gone.
+        let alone = read("\u{feff}- [ ] Twin\n- [ ] Other\n");
+        let moved = read("\u{feff}# A\n- [ ] Twin\n- [ ] Other\n");
+        let key = RowKey::of(&alone[0]);
+        let found = traced(&key, &alone, &moved).expect("followed");
+        assert_eq!((found.line, found.source.as_str()), (1, "- [ ] Twin"));
+        // And back onto it.
+        let back = traced(&found, &moved, &alone).expect("followed");
+        assert_eq!((back.line, back.source.as_str()), (0, "\u{feff}- [ ] Twin"));
+
+        // The held rows, by the same rule.
+        let hold = |key: &RowKey| Hold {
+            id: 1,
+            note: key.note,
+            line: key.line,
+            source: key.source.clone(),
+            print: None,
+            twinned: false,
+            places: Vec::new(),
+        };
+        let mut held = vec![hold(&second)];
+        relocate_holds(&mut held, &twins, one.iter());
+        assert!(held.is_empty(), "lost between the twins");
+        let mut held = vec![hold(&key)];
+        relocate_holds(&mut held, &alone, moved.iter());
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].line, held[0].source.as_str()), (1, "- [ ] Twin"));
+        assert!(held[0].is_of(1, found.reading()));
+        // A listing holds it there: the hold is its record's.
+        let listing = board_of(moved.clone(), &TaskFilters::default(), &held);
+        assert_eq!(listing.find(&key, None), listing.locate(&found, None));
+        assert!(listing.locate(&found, None).is_some());
+    }
+
+    /// The fix round's review, finding 4: beside a twin, a hold's own line
+    /// proves nothing once another program has changed its note. A hold
+    /// knows its note by the print the view's own writes carry forward:
+    /// while the note reads so, the task is where it is; once it reads
+    /// otherwise, a hold whose task had a twin, or has one now, is let go.
+    #[test]
+    fn a_hold_beside_a_twin_is_kept_only_while_the_view_alone_wrote_its_note() {
+        let read = |text: &str| {
+            wren_core::tasks::read_note(NoteId(9), &RelPath::new("a.md").unwrap(), text).0
+        };
+        let print = |text: &str| Some(TasksPrint::of_source(text));
+        let hold = |record: &TaskRecord, print: Option<TasksPrint>, twinned: bool| Hold {
+            id: 1,
+            note: record.note,
+            line: record.line,
+            source: record.source.clone(),
+            print,
+            twinned,
+            places: Vec::new(),
+        };
+        let kept = |hold: &Hold, previous: &[TaskRecord], current: &[TaskRecord]| {
+            let mut held = vec![hold.clone()];
+            relocate_holds(&mut held, previous, current.iter());
+            held.pop()
+        };
+        let line = |hold: Option<Hold>| hold.map(|hold| hold.line);
+        const TWINS: &str = "\u{feff}- [ ] Twin\n- [ ] Twin\n- [ ] Other\n";
+        let twins = read(TWINS);
+        let first = hold(&twins[0], print(TWINS), true);
+        // As written, and with text that is no task changed under it.
+        assert_eq!(line(kept(&first, &twins, &twins)), Some(0));
+        let prose = read("\u{feff}- [ ] Twin\n- [ ] Twin\n- [ ] Other\nMore.\n");
+        assert_eq!(line(kept(&first, &twins, &prose)), Some(0));
+        // The review's case: the first line and the mark deleted, the twin
+        // on line one now, reading as the hold expects.
+        let survivor = read("- [ ] Twin\n- [ ] Other\n");
+        assert!(first.is_of(0, RowKey::of(&survivor[0]).reading()));
+        assert_eq!(kept(&first, &twins, &survivor), None);
+        // Another task of the note reworded outside: the twins stand,
+        // unproven.
+        const BESIDE: &str = "\u{feff}- [ ] Twin\n- [ ] Twin\n- [ ] Another\n";
+        let beside = read(BESIDE);
+        assert_eq!(kept(&first, &twins, &beside), None);
+        // The same line written by the view: the hold's print follows the
+        // write, and the hold stays.
+        let mut held = vec![first.clone()];
+        holds_follow(
+            &mut held,
+            NoteId(9),
+            (print(TWINS).unwrap(), print(BESIDE).unwrap()),
+        );
+        assert_eq!(held[0].print, print(BESIDE));
+        relocate_holds(&mut held, &twins, beside.iter());
+        assert_eq!((held.len(), held[0].line, held[0].twinned), (1, 0, true));
+        // A write that found the note already changed outside leaves the
+        // hold behind: it is let go.
+        let mut held = vec![first.clone()];
+        holds_follow(
+            &mut held,
+            NoteId(9),
+            (print(BESIDE).unwrap(), print("- [ ] Twin\n").unwrap()),
+        );
+        assert_eq!(held[0].print, print(TWINS), "not this note as it knew it");
+        holds_follow(
+            &mut held,
+            NoteId(8),
+            (print(TWINS).unwrap(), print(BESIDE).unwrap()),
+        );
+        assert_eq!(held[0].print, print(TWINS), "another note's write");
+
+        // Made alone. The view's write makes another task read as it does:
+        // it stays, and is known to have a twin from then on.
+        const ALONE: &str = "- [ ] Twin\n- [/] Twin\n";
+        const BOTH: &str = "- [ ] Twin\n- [ ] Twin\n";
+        let alone = read(ALONE);
+        let lone = hold(&alone[0], print(ALONE), false);
+        assert_eq!(
+            kept(&lone, &alone, &alone).map(|hold| hold.twinned),
+            Some(false)
+        );
+        let mut held = vec![lone.clone()];
+        holds_follow(
+            &mut held,
+            NoteId(9),
+            (print(ALONE).unwrap(), print(BOTH).unwrap()),
+        );
+        relocate_holds(&mut held, &alone, read(BOTH).iter());
+        assert_eq!((held.len(), held[0].line, held[0].twinned), (1, 0, true));
+        // Then the first deleted outside: the hold goes.
+        assert_eq!(kept(&held[0], &read(BOTH), &read("- [ ] Twin\n")), None);
+        // The same twin written in from outside: no line says which.
+        assert_eq!(kept(&lone, &alone, &read(BOTH)), None);
+        // Moved alone, from outside: followed as before, and the note is
+        // known as it reads now.
+        const MOVED: &str = "# A\n- [ ] Twin\n- [/] Twin\n";
+        let moved = kept(&lone, &alone, &read(MOVED)).expect("followed");
+        assert_eq!(
+            (moved.line, moved.print, moved.twinned),
+            (1, print(MOVED), false)
+        );
+        // A hold of no print (a write that told none) is traced so too.
+        let unknown = hold(&alone[0], None, false);
+        let found = kept(&unknown, &alone, &alone).expect("kept");
+        assert_eq!((found.line, found.print), (0, print(ALONE)));
+        // Another note's hold is none of this note's business.
+        let mut elsewhere = first.clone();
+        elsewhere.note = NoteId(10);
+        assert_eq!(
+            kept(&elsewhere, &twins, &survivor),
+            None,
+            "its note is gone"
         );
     }
 
@@ -1516,6 +1836,7 @@ mod tests {
             (was.line, &was.source),
             shown.places(was.note, was.line),
             (now.line, &now.source),
+            (None, false),
         );
     }
 
@@ -2108,6 +2429,8 @@ mod tests {
                             note: record.note,
                             line: record.line,
                             source: record.source.clone(),
+                            print: None,
+                            twinned: false,
                             places: shown.places(record.note, record.line),
                         }
                     })

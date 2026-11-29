@@ -881,12 +881,14 @@ impl App {
                     before,
                     after,
                     twinned,
+                    prints,
                     ..
                 } => self.task_write_seen(Seen::Line {
                     line: *line,
                     before: before.clone(),
                     after: after.clone(),
                     twinned: *twinned,
+                    prints: *prints,
                 }),
                 Event::TaskSwitchWritten { before, after, .. } => {
                     self.task_write_seen(Seen::Switch {

@@ -467,7 +467,10 @@ tokens are not, and the caret is at the end. ↵ writes it ("Description
 changed", with Undo). Esc, or leaving the field, cancels and writes nothing.
 Tab does nothing. An empty description is refused: "A task needs a
 description; nothing was written". While the field is open the view's
-toggle and undo keys do nothing.
+toggle and undo keys do nothing. If the task reads the same as another task
+of its note, the field closes, writing nothing, when that note's tasks
+change outside Wren while it is open, and so it does when another task of
+its note comes to read the same: the two can no longer be told apart.
 
 ### The board
 
@@ -600,6 +603,9 @@ stays the one place the task lives.
   it: a task line added,
   removed or changed, or moved to another line number (by a line added above
   it, say), refuses the write. A task that is not twinned is found by the rule above.
+  A menu, the calendar or the form left open while the list changed under it
+  is refused the same way once two tasks of its note read as its task does
+  and neither stands on the line it was opened on.
   If Wren finds no line, or the file changed while it wrote, nothing is
   written, the list is read again, and the message says "This task changed;
   the list was refreshed".
@@ -609,7 +615,9 @@ example "Done · wrote line 12 of Work/Planning/Roadmap.md", with **Undo**.
 It stays six seconds and the next message replaces it. A refusal is said in
 the message, with no Undo. Undo, from the message or from ⌘Z / Mod+Z, puts
 the line back through the same path and with the same check: if the task
-has changed since, it is refused and forgotten. Every undo of a task write
+has changed since, it is refused and forgotten, and when another task of
+its note read the same, so are the older undos of that note's task lines,
+which could no longer be told apart. Every undo of a task write
 says what it undid and where ("Undone: Done · wrote line 3 of
 Work/Tasks/B.md"), and a refused one says "Nothing undone:" and why; undoing a
 group exclusion or the counts toggle shows no message. Undo is Wren's own stack of
@@ -621,7 +629,10 @@ the editor's history, not a step back in it.
 or the layout, or leave the view. A task marked done under the Open chip stays in
 the list, struck through, rather than vanishing under your cursor. A task
 that moves to another line is followed when exactly one line matches; the
-hold is let go when the task is gone or cannot be told from another.
+hold is let go when the task is gone or cannot be told from another. A held
+task that reads the same as another task of its note is let go as soon as
+that note's tasks change outside Wren: its line alone no longer says which
+of the two it is.
 
 ### Hiding tasks
 

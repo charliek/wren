@@ -32,9 +32,9 @@
 //! - **A drop on another column** is one write, [`App::move_card_to`]: the
 //!   box rewritten through the view's write path, the stamps following,
 //!   with the message "Moved to <Column> · wrote line N of <path>" and its
-//!   Undo, the card in its new column at once. A stale line is refused
-//!   with the list's message. A drop on its own column, off the board, or
-//!   at a place unknown writes nothing.
+//!   Undo, the card in its new column at once and shown there. A stale
+//!   line is refused with the list's message. A drop on its own column,
+//!   off the board, or at a place unknown writes nothing.
 //! - **What ends it with nothing written:** Escape, the pointer leaving
 //!   the window, the window losing the keyboard, another button pressed
 //!   over the board with the first still down, any click in the view or
@@ -58,13 +58,20 @@
 //! - **A listing built again under it** (the watcher, a reconcile) keeps
 //!   the card on its task, by note, line and source line, or ends the
 //!   gesture when the task is gone or cannot be told from another
-//!   ([`super::card_drag::follow`]): a task with a twin in its note is
-//!   kept only while every line that reads as it does stands where it
-//!   stood, for a twin that goes may leave the other on its very line. A
-//!   task rewritten from outside, its status included, reads otherwise and
-//!   is let go. The drop checks once more that the card it moves is that
-//!   task's, and writes through the view's one path
-//!   (`App::write_view_row`), whose own check of the line is the last.
+//!   ([`super::card_drag::follow`]): a task picked up beside a twin in its
+//!   note is kept only while that note's task lines all read as they did
+//!   at the pickup, for a twin that goes may leave the other on its very
+//!   line, and two that change places leave both lines where they stood.
+//!   A task rewritten from outside, its status included, reads otherwise
+//!   and is let go.
+//! - **The drop writes the task picked up.** The press takes the task as
+//!   listed then (`RowTarget::listed`), with its note's print when it has
+//!   a twin, and the release writes that target through the view's one
+//!   path (`App::write_view_row`): never a target read afresh from the
+//!   listing at the release, which would name whatever stands on the line
+//!   by then. A task picked up alone is written where the rebuilds found
+//!   it. The drop checks once more that the card it moves is that task's,
+//!   and the write path's own check of the line is the last.
 //! - **One geometry.** The column lit and the column a release writes are
 //!   read from the same pane and the same sideways offset: the wrapper
 //!   tells of every pane it is laid out in, and after every message the
@@ -82,7 +89,9 @@ use super::card::{Face, PAD_X};
 use super::card_drag::{follow, CardDrag, End, Lanes};
 use super::Cell;
 use super::Control;
-use crate::app::task_list::{RowKey, COLUMNS};
+use crate::app::task_list::{alike, RowKey, COLUMNS};
+use crate::app::task_rows::RowTask;
+use crate::app::task_target::{self, RowTarget};
 use crate::app::tasks_view::Scope;
 use crate::app::{App, Message};
 use crate::card_drag_view::Pointer;
@@ -114,9 +123,11 @@ pub(in crate::app) struct Held {
     generation: u64,
     /// The scope whose board it was taken from.
     scope: Scope,
-    /// The lines of the tasks of its note that read as it does, its own
-    /// among them, when it was last found.
-    twins: Vec<usize>,
+    /// The task as it was listed at the press: what the drop writes. One
+    /// that had a twin then keeps the print of its note's task lines as
+    /// they read then, to the release; one that had none is on the line it
+    /// was last found on.
+    target: RowTarget,
     /// The board's pane, as the wrapper last reported it.
     board: Rectangle,
     /// When the board last scrolled under it.
@@ -131,10 +142,10 @@ impl App {
     }
 
     /// The lines of the tasks of the note of `key` that read as it does,
-    /// in the listing shown.
+    /// in the listing shown, by the view's one rule for it
+    /// (`task_list::alike`).
     fn twin_lines(&self, key: &RowKey) -> Vec<usize> {
-        (self.task_list.listing.records.iter())
-            .filter(|record| record.note == key.note && record.source == key.source)
+        (alike(&self.task_list.listing.records, key.reading()).iter())
             .map(|record| record.line)
             .collect()
     }
@@ -145,7 +156,7 @@ impl App {
         let Some(held) = self.task_list.board.drag.take() else {
             return false;
         };
-        self.task_list.board.ended = Some(end);
+        self.note_end(end);
         if held.drag.is_dragging() {
             self.task_list.stopped = true;
         }
@@ -182,12 +193,12 @@ impl App {
         self.task_list.board.pickup = pickup;
     }
 
-    /// Whether a click on the card at `entry` of the board is one on a
-    /// card a frame showed where it stands: its place has been drawn
-    /// since the listing was built. On the list every click stands, and
-    /// so it does where nothing of the view was ever drawn: there is no
-    /// older frame the press could have been aimed at.
-    pub(super) fn card_click_stands(&mut self, entry: usize) -> bool {
+    /// Whether a click on `part` of a card of the board (the card, or one
+    /// of its cells) is one on what a frame showed where it stands: that
+    /// part has been drawn since the listing was built. On the list every
+    /// click stands, and so it does where nothing of the view was ever
+    /// drawn: there is no older frame the press could have been aimed at.
+    pub(super) fn card_click_stands(&mut self, part: Control) -> bool {
         #[cfg(feature = "smoke-test")]
         if std::mem::take(&mut self.task_list.board.unseen_click) {
             return true;
@@ -195,7 +206,7 @@ impl App {
         let list = &self.task_list;
         list.layout() != Layout::Board
             || list.drawn(Control::List).is_none()
-            || list.drawn(Control::Row(entry)).is_some()
+            || list.drawn(part).is_some()
     }
 
     /// The entry of the card being dragged: the one drawn dimmed.
@@ -283,13 +294,13 @@ impl App {
             return;
         };
         let key = RowKey::of(record);
-        let twins = self.twin_lines(&key);
+        let target = RowTarget::listed(record, &list.listing.records);
         self.task_list.board.drag = Some(Held {
             drag: CardDrag::press(key, column, at, card),
             entry,
             generation: pickup.generation,
             scope,
-            twins,
+            target,
             board,
             ticked: None,
         });
@@ -313,17 +324,38 @@ impl App {
         let list = &self.task_list;
         // The card is its task's still: the listing it was found in, and
         // the line it was found on.
-        let found = held.generation == list.generation
-            && (list.listing.record(held.entry)).is_some_and(|record| RowKey::of(record) == key);
-        if matches!(end, End::Drop(_)) && !found {
+        let found = (list.listing.record(held.entry))
+            .filter(|record| held.generation == list.generation && key.names(record))
+            .map(|record| record.box_at);
+        if matches!(end, End::Drop(_)) && found.is_none() {
             end = End::Gone;
         }
-        self.task_list.board.ended = Some(end);
-        match end {
+        self.note_end(end);
+        match (end, found) {
             // Never the card's own column: the gesture has no target there.
-            End::Drop(column) => self.move_card_to(held.entry, column).0,
+            // The task as it was picked up, not as the listing has its
+            // line now; moved, the card is shown where it went, as ⇧← and
+            // ⇧→ show it.
+            (End::Drop(column), Some(boxed)) => {
+                let task = RowTask {
+                    target: held.target,
+                    boxed,
+                };
+                self.move_task_to(&task, column).0
+            }
             _ => Task::none(),
         }
+    }
+
+    /// How the gesture just let go ended, kept for the tests and the
+    /// harness only.
+    fn note_end(&mut self, end: End) {
+        #[cfg(any(test, feature = "smoke-test"))]
+        {
+            self.task_list.board.ended = Some(end);
+        }
+        #[cfg(not(any(test, feature = "smoke-test")))]
+        let _ = end;
     }
 
     /// Escape reached the view. Returns whether it put a card down, held
@@ -401,30 +433,36 @@ impl App {
             return;
         }
         let key = &held.drag.key;
+        let records = &list.listing.records;
         let lines = self.twin_lines(key);
-        let found = follow(key.line, &held.twins, &lines).and_then(|line| {
-            let key = RowKey {
-                line,
-                ..key.clone()
-            };
-            let entry = list.listing.find(&key, None)?;
+        // Picked up beside a twin: whether its note's task lines all read
+        // as they did then, by the print its write carries.
+        let listed = (held.target.twinned)
+            .map(|print| task_target::listed_print(key.note, records) == print);
+        let found = follow(key.line, listed, &lines).and_then(|line| {
+            let record =
+                (records.iter()).find(|record| record.line == line && key.reads(record))?;
+            // On the task's own line: never a line that reads alike.
+            let entry = list.listing.locate(&RowKey::of(record), None)?;
             let (column, _) = list.listing.spot(entry)?;
-            // `find` falls back to a line that reads alike: only the
-            // task's own line is the task.
-            let own = (list.listing.record(entry)).is_some_and(|record| record.line == line);
-            (own && column < COLUMNS.len()).then_some((line, entry, column))
+            (column < COLUMNS.len()).then_some((record, entry, column))
         });
-        let Some((line, entry, column)) = found else {
+        let Some((record, entry, column)) = found else {
             self.end_card_drag(End::Gone);
             return;
         };
+        // A task picked up alone is written where it is found; one picked
+        // up beside a twin keeps what it was listed as.
+        let (key, alone) = (RowKey::of(record), RowTarget::of(record));
         let generation = list.generation;
         let lanes = self.lanes_in(held.board);
         if let Some(held) = &mut self.task_list.board.drag {
-            held.drag.found(line, column, &lanes);
+            held.drag.found(key, column, &lanes);
             held.entry = entry;
             held.generation = generation;
-            held.twins = lines;
+            if held.target.twinned.is_none() {
+                held.target = alone;
+            }
         }
     }
 
@@ -968,6 +1006,11 @@ mod tests {
         };
         let generation = app.task_list.generation;
         let entry = entry(&app, "Follow up with legal @priya");
+        // A frame drew the parts of the card each click is on.
+        let part = Rectangle::new(at, Size::new(10.0, 10.0));
+        for cell in [Cell::Priority, Cell::Due, Cell::Description] {
+            draw_cell(&app, entry, cell, part);
+        }
 
         // The priority: its menu, hung for this card, which is selected.
         click_then_press(
@@ -1026,8 +1069,9 @@ mod tests {
         let _ = app.update(Message::Key(Input::Nav(Nav::Escape)));
         assert!(app.task_list.describe.is_none());
         // A click that names a box, which a card does not draw, selects
-        // and cycles nothing.
+        // and cycles nothing (the card drawn, as any click on it needs).
         let badges = self::entry(&app, "Order badges");
+        draw(&app, PANE, "Order badges");
         click(
             &mut app,
             Click::Cell {
@@ -1689,17 +1733,38 @@ mod tests {
         press_card(&mut app, "Call the venue");
         move_to(&mut app, PANE, doing);
         assert_eq!(held(&app).unwrap().drag.key.line, line);
-        assert_eq!(held(&app).unwrap().twins, [line, line + 1]);
-        // A task written under them from outside: both stand where they
-        // stood, and the card is still its task's.
-        let more = format!("{twins}- [ ] Print the agenda\n");
-        write(&directory, STANDUP, &more);
+        assert!(held(&app).unwrap().target.twinned.is_some());
+        // Another note written from outside: this one's tasks read as
+        // they did, and the card is still its task's.
+        let roadmap = on_disk(&directory, "Work/Planning/Roadmap.md");
+        write(
+            &directory,
+            "Work/Planning/Roadmap.md",
+            &format!("{roadmap}- [ ] Print the agenda\n"),
+        );
+        let was = app.task_list.generation;
         refresh(&mut app);
+        assert_ne!(app.task_list.generation, was, "built again");
         let card = held(&app).expect("still held");
         assert_eq!((card.drag.key.line, card.drag.target()), (line, Some(1)));
         assert_eq!(card.entry, entry(&app, "Call the venue"));
-        // The first of the two deleted from outside: the other stands on
-        // the held task's line now, reading as it did.
+        // A task written under the two from outside: both stand where
+        // they stood, but their note's tasks no longer read as they did
+        // at the pickup, and no line then proves which of the two is
+        // which (ring 2's review, astra 1).
+        let more = format!("{twins}- [ ] Print the agenda\n");
+        write(&directory, STANDUP, &more);
+        refresh(&mut app);
+        assert!(held(&app).is_none());
+        assert_eq!(ended(&app), Some(End::Gone));
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(on_disk(&directory, STANDUP), more);
+        assert_eq!(notice(&app), None);
+        // Picked up again, and the first of the two deleted from outside:
+        // the other stands on the held task's line now, reading as it did.
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        assert_eq!(held(&app).unwrap().drag.key.line, line);
         let one = format!("{before}- [ ] Call the venue\n- [ ] Print the agenda\n");
         write(&directory, STANDUP, &one);
         refresh(&mut app);
@@ -1716,13 +1781,158 @@ mod tests {
         // it either, though one stands on its line.
         press_card(&mut app, "Call the venue");
         move_to(&mut app, PANE, doing);
-        assert_eq!(held(&app).unwrap().twins, [line]);
+        assert_eq!(held(&app).unwrap().target.twinned, None);
         write(&directory, STANDUP, &more);
         refresh(&mut app);
         assert!(held(&app).is_none());
         assert_eq!(ended(&app), Some(End::Gone));
         release(&mut app, PANE, Some(doing));
         assert_eq!(on_disk(&directory, STANDUP), more);
+    }
+
+    /// Ring 2's review (astra 1, and the judge's 3): a card picked up
+    /// beside a twin is the task listed at the press, to the release. The
+    /// twins are told apart as the writer tells them, without the byte
+    /// order mark of a first line, so the first of two deleted from
+    /// outside, its twin left on line one behind the mark, ends the drag:
+    /// the survivor is never taken for a task picked up alone, and never
+    /// written.
+    #[test]
+    fn a_twin_behind_a_byte_order_mark_is_never_dropped_for_the_task_held() {
+        let (directory, mut app) = board();
+        let rest = on_disk(&directory, STANDUP);
+        let twins = format!("\u{feff}- [ ] Call the venue\n- [ ] Call the venue\n{rest}");
+        write(&directory, STANDUP, &twins);
+        refresh(&mut app);
+        let doing = over(&app, PANE, 1);
+        let first = entry(&app, "Call the venue");
+        assert_eq!(app.task_list.listing.record(first).unwrap().line, 0);
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        let card = held(&app).expect("held");
+        assert_eq!((card.drag.key.line, card.drag.target()), (0, Some(1)));
+        assert_eq!(
+            card.target.twinned,
+            app.entry_task(first).unwrap().target.twinned
+        );
+        assert!(card.target.twinned.is_some(), "twins, mark or no mark");
+        assert_eq!(app.twin_lines(&card.drag.key), [0, 1]);
+        // The first deleted from outside, the mark kept: the survivor is
+        // on line one now, and reads as the task held did, mark and all.
+        let one = format!("\u{feff}- [ ] Call the venue\n{rest}");
+        write(&directory, STANDUP, &one);
+        refresh(&mut app);
+        let left = entry(&app, "Call the venue");
+        let record = app.task_list.listing.record(left).unwrap();
+        assert_eq!((record.line, column(&app, "Call the venue")), (0, 0));
+        assert!(held(&app).is_none(), "the survivor is another task");
+        assert_eq!(ended(&app), Some(End::Gone));
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(on_disk(&directory, STANDUP), one);
+        assert_eq!(notice(&app), None);
+    }
+
+    /// Ring 2's review (astra 1): two twins that change places with what
+    /// stands between them leave every line that reads as they do where
+    /// it stood, and the note's task print changed. The drag ends; before,
+    /// it went on, and the drop wrote whichever stood on the line.
+    #[test]
+    fn twins_that_changed_places_end_the_drag_though_their_lines_stand() {
+        let (directory, mut app) = board();
+        let rest = on_disk(&directory, STANDUP);
+        let twins = format!(
+            "{rest}- [ ] Call the venue\n- [ ] Print the agenda\n\
+             - [ ] Call the venue\n- [ ] Book the caterer\n"
+        );
+        write(&directory, STANDUP, &twins);
+        refresh(&mut app);
+        let doing = over(&app, PANE, 1);
+        let first = entry(&app, "Call the venue");
+        let line = app.task_list.listing.record(first).unwrap().line;
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        let card = held(&app).expect("held");
+        assert_eq!(card.drag.key.line, line);
+        let picked = card.target.clone();
+        assert!(picked.twinned.is_some());
+        assert_eq!(app.twin_lines(&card.drag.key), [line, line + 2]);
+        // The two sections exchanged from outside: each twin with the
+        // task under it.
+        let swapped = format!(
+            "{rest}- [ ] Call the venue\n- [ ] Book the caterer\n\
+             - [ ] Call the venue\n- [ ] Print the agenda\n"
+        );
+        write(&directory, STANDUP, &swapped);
+        refresh(&mut app);
+        let key = RowKey {
+            note: picked.note,
+            line,
+            source: picked.expect.clone(),
+        };
+        assert_eq!(app.twin_lines(&key), [line, line + 2], "where they stood");
+        assert!(held(&app).is_none());
+        assert_eq!(ended(&app), Some(End::Gone));
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(on_disk(&directory, STANDUP), swapped);
+        assert_eq!(notice(&app), None);
+
+        // Picked up again and nothing changed: the drop writes the twin
+        // held, on its own line, as the task it was listed as.
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        let picked = held(&app).unwrap().target.clone();
+        assert_eq!(picked.line, line);
+        assert_ne!(picked.twinned, None);
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(ended(&app), Some(End::Drop(1)));
+        assert_eq!(
+            on_disk(&directory, STANDUP),
+            format!(
+                "{rest}- [/] Call the venue\n- [ ] Book the caterer\n\
+                 - [ ] Call the venue\n- [ ] Print the agenda\n"
+            )
+        );
+    }
+
+    /// The release writes the task as it was picked up, with the print of
+    /// its note as listed then: a twin deleted from outside after the last
+    /// rebuild is refused at the drop by that print, and the survivor on
+    /// the held task's line is left as it is.
+    #[test]
+    fn the_drop_writes_the_target_taken_at_the_press() {
+        let (directory, mut app) = board();
+        let rest = on_disk(&directory, STANDUP);
+        let twins = format!("{rest}- [ ] Call the venue\n- [ ] Call the venue\n");
+        write(&directory, STANDUP, &twins);
+        refresh(&mut app);
+        let doing = over(&app, PANE, 1);
+        let first = entry(&app, "Call the venue");
+        let listed = app.entry_task(first).unwrap().target;
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        assert_eq!(held(&app).unwrap().target, listed);
+        // The first deleted on disk, and the list not yet built again.
+        let one = format!("{rest}- [ ] Call the venue\n");
+        write(&directory, STANDUP, &one);
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(ended(&app), Some(End::Drop(1)));
+        assert_eq!(on_disk(&directory, STANDUP), one);
+        assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+
+        // It is the gesture's own target the release writes, not one read
+        // from the listing then: holding a print no note has, a drop on a
+        // listing that would write is refused.
+        write(&directory, STANDUP, &twins);
+        refresh(&mut app);
+        press_card(&mut app, "Call the venue");
+        move_to(&mut app, PANE, doing);
+        let held = app.task_list.board.drag.as_mut().expect("held");
+        assert_eq!(held.target, listed);
+        held.target.twinned = Some(wren_core::task_write::TasksPrint::of_source(""));
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(ended(&app), Some(End::Drop(1)));
+        assert_eq!(on_disk(&directory, STANDUP), twins);
+        assert_eq!(notice(&app).as_deref(), Some(CHANGED));
     }
 
     /// The card is taken only by the part of it that could be pressed:
@@ -1878,6 +2088,158 @@ mod tests {
         assert_eq!(selected(&app), "Draft the Q1 plan");
         assert_eq!(app.column, Column::Editor);
         assert!(held(&app).is_some());
+    }
+
+    /// Ring 2's review, finding 4: every click aimed at a card, on its
+    /// priority, its date, its description or a right-press, is refused
+    /// when no frame has drawn that part where it now stands (a listing
+    /// built again, not yet shown): it changes neither the selection, nor
+    /// the keyboard's column, nor an edit in place, and opens nothing.
+    /// Drawn, each acts.
+    #[test]
+    fn a_cards_cell_or_right_click_before_its_frame_changes_nothing() {
+        let (directory, mut app) = board();
+        let legal = "Follow up with legal @priya";
+        draw(&app, PANE, legal);
+        // The watcher builds the listing again: no card of it is drawn.
+        let theirs = format!("{}- [ ] Print the agenda\n", on_disk(&directory, STANDUP));
+        write(&directory, STANDUP, &theirs);
+        refresh(&mut app);
+        assert!(app.task_list.drawn(Control::List).is_some());
+        assert_eq!(selected(&app), "Order badges");
+        // An edit in place of the selected card.
+        batch(&mut app, &[press(Key::Named(Named::F2), None)]);
+        assert!(app.task_list.describe.is_some());
+        let generation = app.task_list.generation;
+        let entry = entry(&app, legal);
+        let cell = |cell| Click::Cell {
+            generation,
+            entry,
+            cell,
+        };
+        let clicks = [
+            vec![cell(Cell::Priority)],
+            vec![cell(Cell::Due)],
+            vec![Click::RowMenu { generation, entry }],
+            vec![
+                Click::Select { generation, entry },
+                Click::Describe { generation, entry },
+            ],
+        ];
+        for clicks in &clicks {
+            let serial = app.task_list.next_serial();
+            for click in clicks {
+                let _ = app.update(Message::TaskView(Event::Click {
+                    serial,
+                    click: click.clone(),
+                }));
+            }
+            assert_eq!(selected(&app), "Order badges", "{clicks:?}");
+            assert!(app.task_list.menu.is_none(), "{clicks:?}");
+            assert!(app.calendar.is_none(), "{clicks:?}");
+            let describe = app.task_list.describe.as_ref();
+            assert_eq!(
+                describe.map(|describe| describe.text.as_str()),
+                Some("Order badges"),
+                "{clicks:?}"
+            );
+        }
+        // Its card drawn, but not its priority: a press there is refused.
+        let at = draw(&app, PANE, legal);
+        click(&mut app, cell(Cell::Priority));
+        assert!(app.task_list.menu.is_none());
+        assert_eq!(selected(&app), "Order badges");
+        // Its priority drawn: its menu, the card selected, the edit ended.
+        draw_cell(&app, entry, Cell::Priority, at);
+        click(&mut app, cell(Cell::Priority));
+        assert!(app.task_list.menu.is_some());
+        assert_eq!(selected(&app), legal);
+        assert!(app.task_list.describe.is_none());
+        assert_eq!(on_disk(&directory, STANDUP), theirs);
+    }
+
+    /// Ring 2's review, finding 5: a shortcut typed after the press that
+    /// took the keyboard from a browser column, in that press's batch, is
+    /// reported by the board's key wrapper (`crate::list_keys`) as typed
+    /// after a press, so the gate drops it and its copy is spent: the
+    /// palette does not open under the card, which stays held.
+    #[test]
+    fn a_shortcut_after_a_press_that_took_the_keyboard_is_dropped() {
+        let (directory, mut app) = board();
+        let before = on_disk(&directory, STANDUP);
+        let doing = over(&app, PANE, 1);
+        app.column = Column::Notes;
+        let serial = press_card_in(&mut app, PANE, "Order badges");
+        let moved = Pointer::Moved {
+            at: doing,
+            board: PANE,
+        };
+        pointer_in(&mut app, serial, moved);
+        assert!(held(&app).is_some_and(|held| held.drag.is_dragging()));
+        let palette = chord(&app, "palette.commands", "k");
+        key_after_press(&mut app, serial, palette);
+        assert!(app.palette.is_none());
+        assert!(app.task_list.copies.is_empty(), "its copy spent");
+        assert!(held(&app).is_some_and(|held| held.drag.is_dragging()));
+        batch(&mut app, &[named(Named::Escape)]);
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(on_disk(&directory, STANDUP), before);
+    }
+
+    /// The judge's finding 1 on ring 2: a card dropped after the board
+    /// scrolled under it, so that where it was taken from is out of sight,
+    /// is shown where it went, as ⇧← and ⇧→ show it.
+    #[test]
+    fn a_card_dropped_after_an_edge_scroll_is_shown_where_it_went() {
+        let (directory, mut app) = board_in(NARROW);
+        let badges = entry(&app, "Order badges");
+        let right = Point::new(NARROW.x + NARROW.width - 10.0, NARROW.y + 200.0);
+        press_card_in(&mut app, NARROW, "Order badges");
+        move_to(&mut app, NARROW, right);
+        assert_eq!(held(&app).unwrap().drag.target(), Some(2));
+        let _ = app.card_drag_scroll(Duration::from_millis(25));
+        assert!(app.task_list.board.x > 0.0);
+        assert!(!app.card_in_sight(badges), "Open edged out of sight");
+        assert_eq!(held(&app).unwrap().drag.target(), Some(2));
+        release(&mut app, NARROW, Some(right));
+        assert_eq!(ended(&app), Some(End::Drop(2)));
+        assert!(on_disk(&directory, STANDUP).contains("- [x] Order badges"));
+        let moved = app.task_list.selected.as_ref().unwrap().entry;
+        assert_eq!(column(&app, "Order badges"), 2);
+        assert_eq!(app.task_list.listing.spot(moved).unwrap().0, 2);
+        assert!(app.card_in_sight(moved), "Done brought into sight");
+    }
+
+    /// The judge's finding 4 on ring 2: the pointer's motion enters no
+    /// batch, so it never clears the copies still to come of the keys the
+    /// view read: an app shortcut typed while a card is dragged, its motion
+    /// reported before the app's copy of the shortcut, does nothing. (The
+    /// undo chord the judge named is the editor's, which the app's own key
+    /// handling never runs; the palette's is the app's.)
+    #[test]
+    fn motion_before_a_keys_copy_leaves_the_copy_to_be_dropped() {
+        let (directory, mut app) = board();
+        let before = on_disk(&directory, STANDUP);
+        press_card(&mut app, "Order badges");
+        let doing = over(&app, PANE, 1);
+        move_to(&mut app, PANE, doing);
+        assert!(held(&app).is_some_and(|held| held.drag.is_dragging()));
+        // The chord's report, then motion, then the chord's copy.
+        let palette = chord(&app, "palette.commands", "k");
+        let serial = app.task_list.next_serial();
+        let _ = app.update(Message::TaskView(Event::Key(ListKey {
+            press: palette.clone(),
+            serial,
+            after_press: false,
+        })));
+        move_to(&mut app, PANE, Point::new(doing.x + 5.0, doing.y));
+        copies(&mut app, &[palette]);
+        assert!(app.task_list.copies.is_empty(), "the copy spent");
+        assert!(app.palette.is_none());
+        assert!(held(&app).is_some_and(|held| held.drag.is_dragging()));
+        batch(&mut app, &[named(Named::Escape)]);
+        release(&mut app, PANE, Some(doing));
+        assert_eq!(on_disk(&directory, STANDUP), before);
     }
 
     /// The press that takes a card up may be the one that gives the view

@@ -275,7 +275,8 @@ impl App {
                 _ => (Task::none(), false),
             };
         }
-        // B flips the layout, read wherever the body has the keyboard.
+        // B flips the layout, read wherever the body has the keyboard; a
+        // switch stops the rest of its batch itself (`change_layout`).
         if is_layout_key(press) {
             let task = self
                 .change_layout(Layout::other)

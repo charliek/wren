@@ -27,7 +27,7 @@ use wren_markdown::status::STATUSES;
 use wren_markdown::task::Change;
 
 use crate::app::task_list::COLUMNS;
-use crate::app::task_rows::What;
+use crate::app::task_rows::{RowTask, What};
 use crate::app::{App, Message};
 use crate::list_keys::Press;
 
@@ -167,10 +167,7 @@ impl App {
         Task::none()
     }
 
-    /// ⇧← (-1) or ⇧→ (1): the selected card to the next column. Once
-    /// moved, the board is built again at once and the card shown where it
-    /// went, wherever the card stood in sight before: the next key is for
-    /// the card the user can see.
+    /// ⇧← (-1) or ⇧→ (1): the selected card to the next column.
     fn move_selected_card(&mut self, step: isize) -> Task<Message> {
         let Some((entry, column, _)) = self.selected_card() else {
             return Task::none();
@@ -178,20 +175,15 @@ impl App {
         let Some(to) = column.checked_add_signed(step) else {
             return Task::none();
         };
-        let (moved, written) = self.move_card_to(entry, to);
-        if !written {
-            return moved;
-        }
-        let rebuilt = self.sync_task_list();
-        let shown = match self.selected_card() {
-            Some((entry, ..)) => self.reveal_card(entry),
-            None => Task::none(),
-        };
-        Task::batch([moved, rebuilt, shown])
+        self.move_card_to(entry, to).0
     }
 
     /// The card at `entry` moved to the column at `column`: its task given
     /// that column's status, with the message "Moved to <column>" and Undo.
+    /// Once moved, the board is built again at once and the card shown
+    /// where it went, wherever the card stood in sight before (its column
+    /// scrolled, the board edge-scrolled under a drag): the next key is for
+    /// the card the user can see. ⇧←, ⇧→ and a drop all move through here.
     /// Returns whether its line was written. Nothing is written past the
     /// last column; a move to the card's own column is the caller's to
     /// refuse (an unknown box would become open).
@@ -200,6 +192,36 @@ impl App {
         entry: usize,
         column: usize,
     ) -> (Task<Message>, bool) {
+        match self.entry_task(entry) {
+            Some(task) => self.move_task_to(&task, column),
+            None => (Task::none(), false),
+        }
+    }
+
+    /// [`App::move_card_to`] for the task `task` as it was listed when it
+    /// was taken up, which may be before the listing shown: what a drop
+    /// writes, so a card dragged is written as the task picked up, never
+    /// as whatever the listing has at its place by the release. Moved, the
+    /// card is built again and shown where it went.
+    pub(in crate::app) fn move_task_to(
+        &mut self,
+        task: &RowTask,
+        column: usize,
+    ) -> (Task<Message>, bool) {
+        let (moved, written) = self.write_task_column(task, column);
+        if !written {
+            return (moved, false);
+        }
+        let rebuilt = self.sync_task_list();
+        let shown = match self.selected_card() {
+            Some((entry, ..)) => self.reveal_card(entry),
+            None => Task::none(),
+        };
+        (Task::batch([moved, rebuilt, shown]), true)
+    }
+
+    /// [`App::move_task_to`]'s write: the task's line, and nothing shown.
+    fn write_task_column(&mut self, task: &RowTask, column: usize) -> (Task<Message>, bool) {
         let Some(status) = COLUMNS.get(column).copied() else {
             return (Task::none(), false);
         };
@@ -207,9 +229,6 @@ impl App {
             .find(|known| known.kind == status)
             .map(|known| known.symbol)
         else {
-            return (Task::none(), false);
-        };
-        let Some(task) = self.entry_task(entry) else {
             return (Task::none(), false);
         };
         let written = self.write_view_row(

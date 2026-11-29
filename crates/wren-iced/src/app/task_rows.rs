@@ -57,7 +57,7 @@ use wren_markdown::task::{Change, Priority};
 
 use super::commands::CommandId;
 use super::notice::{Notice, Part, Undo};
-use super::task_list::{Hold, Place, RowKey};
+use super::task_list::{alike, reading, Place, RowKey};
 use super::task_list_view::{Cell, Control, MenuFor};
 use super::task_menus::{self, Follow, MenuKind, TaskRow};
 use super::task_target::{Refusal, RowChange, RowTarget, RowWrite, TaskWrite, Undone};
@@ -285,26 +285,34 @@ impl App {
         change: Change,
         what: What,
     ) -> TaskWrite<RowWrite> {
+        let Some(target) = self.as_listed(target) else {
+            // Lost among twins in the list shown: no line is its own.
+            let refused = self.refuse_row_as_changed();
+            if let Err(refusal) = &refused.result {
+                self.task_list.stopped = true;
+                self.refused_in_view(refusal);
+            }
+            return refused;
+        };
+        let target = &target;
+        // The task as the list shown has it: its line there, and the text
+        // read on that line.
         let listed = self.listed_line(target);
-        let places = self.hold_places(target, listed);
+        let listed = listed
+            .as_ref()
+            .map(|(line, source)| (*line, source.as_str()));
+        let places = self.hold_places(target, listed.map(|(line, _)| line));
         // Where undoing this write puts the task back.
-        let before = listed.map(|line| {
-            super::task_list::stands(
-                &self.task_list.held,
-                target.note,
-                (line, &target.expect),
-                &places,
-            )
+        let before = listed.map(|listed| {
+            super::task_list::stands(&self.task_list.held, target.note, listed, &places)
         });
         let written = self.write_task_row(target, &RowChange::Change(change));
         match &written.result {
             Ok(write) if write.changed => {
-                self.hold_row(places, target, listed, write);
-                let hold = (self.task_list.held.iter()).find(|hold| {
-                    hold.note == target.note
-                        && hold.line == write.line
-                        && hold.source == write.after
-                });
+                self.holds_follow_write(write);
+                self.hold_row(places, target.note, listed, write);
+                let like = reading(write.note, write.line, &write.after);
+                let hold = (self.task_list.held.iter()).find(|hold| hold.is_of(write.line, like));
                 if let (Some(hold), Some(places)) = (hold, before) {
                     let stood = super::task_target::Stood {
                         hold: hold.id,
@@ -383,23 +391,28 @@ impl App {
                     ),
                 };
                 if let Undone::Line(write) = done {
-                    // The hold of the line undone: on that line, else the one
-                    // hold that reads as the undo found it.
+                    self.holds_follow_write(write);
+                    // The hold of the task undone, and never another's: the
+                    // one on the line the undo wrote, reading as the undo
+                    // found it; else, the undo having found its task on
+                    // another line than its hold has, the very hold the
+                    // write undone left (by its number), still reading so.
+                    // A hold that only reads the same is a twin's: with
+                    // this task's own hold let go, none is touched.
                     let held = &mut self.task_list.held;
-                    let reads =
-                        |hold: &Hold| hold.note == write.note && hold.source == write.before;
+                    let like = reading(write.note, write.line, &write.before);
+                    let left = stood.as_ref().map(|stood| stood.hold);
                     let at = (held.iter())
-                        .position(|hold| reads(hold) && hold.line == write.line)
+                        .position(|hold| hold.is_of(write.line, like))
                         .or_else(|| {
-                            let mut found = held.iter().enumerate().filter(|(_, hold)| reads(hold));
-                            match (found.next(), found.next()) {
-                                (Some((at, _)), None) => Some(at),
-                                _ => None,
-                            }
+                            held.iter()
+                                .position(|hold| Some(hold.id) == left && hold.reading() == like)
                         });
                     if let Some(hold) = at.map(|at| &mut held[at]) {
                         hold.line = write.line;
                         hold.source.clone_from(&write.after);
+                        hold.print = write.prints.map(|(_, left)| left);
+                        hold.twinned = write.twinned.is_some();
                         // Where the write undone found it, while its hold
                         // is the one that write left: a card goes back to
                         // the place its move took it from.
@@ -432,24 +445,54 @@ impl App {
         undone.gateway
     }
 
-    /// The line the list as shown has the task `target` on: its own line
-    /// while it reads as expected there, else the one line of its note that
-    /// does.
-    fn listed_line(&self, target: &RowTarget) -> Option<usize> {
-        let records = &self.task_list.listing.records;
-        let reads = |record: &&wren_core::tasks::TaskRecord| {
-            record.note == target.note && record.source == target.expect
-        };
-        if records
-            .iter()
-            .any(|record| reads(&record) && record.line == target.line)
-        {
-            return Some(target.line);
+    /// `target` as the list shown lists its task. A target may be older
+    /// than the list (a menu, the calendar or the form opened before the
+    /// list was built again): taken while its task had no twin, it carries
+    /// no print, and once the list shows another task of its note reading
+    /// the same, the lone task's rule (its line, else the one other line of
+    /// its text) could reach that twin. Its task standing on its line in
+    /// the list shown, it is written as listed there: on its own line, in
+    /// its note as the list read it. With tasks that read as it does in
+    /// the list shown and none of them on its line, it is lost among them:
+    /// `None`, and nothing is written (the lone task's rule would take
+    /// whichever of them an edit outside then left alone). Any other
+    /// target is as it was.
+    fn as_listed(&self, target: &RowTarget) -> Option<RowTarget> {
+        if target.twinned.is_some() {
+            return Some(target.clone());
         }
-        let mut found = records.iter().filter(reads);
-        match (found.next(), found.next()) {
-            (Some(record), None) => Some(record.line),
+        let records = &self.task_list.listing.records;
+        let found = alike(records, reading(target.note, target.line, &target.expect));
+        if found.len() < 2 {
+            return Some(target.clone());
+        }
+        (found.iter())
+            .find(|record| record.line == target.line)
+            .map(|own| RowTarget::listed(own, records))
+    }
+
+    /// The line the list as shown has the task `target` on, with the
+    /// text read there: its own line while it reads as expected there,
+    /// else the one line of its note that does.
+    fn listed_line(&self, target: &RowTarget) -> Option<(usize, String)> {
+        let like = reading(target.note, target.line, &target.expect);
+        let found = alike(&self.task_list.listing.records, like);
+        let own = found.iter().find(|record| record.line == target.line);
+        let listed = match (own, found.as_slice()) {
+            (Some(own), _) => Some(*own),
+            (None, &[one]) => Some(one),
             _ => None,
+        };
+        listed.map(|record| (record.line, record.source.clone()))
+    }
+
+    /// The view wrote `write`: the holds of its note's other tasks know
+    /// the note as the write left it, when they knew it as the write found
+    /// it (`task_list::holds_follow`), so only a change from outside ever
+    /// lets a hold beside a twin go.
+    fn holds_follow_write(&mut self, write: &RowWrite) {
+        if let Some(prints) = write.prints {
+            super::task_list::holds_follow(&mut self.task_list.held, write.note, prints);
         }
     }
 
@@ -462,33 +505,30 @@ impl App {
         })
     }
 
-    /// Hold the task `target`, shown on `listed` and written as `write`:
-    /// where its rows stood when it was first written since the list was
-    /// refreshed, expecting the line the write left.
+    /// Hold the task of `note` that the list shows as `listed` (its line
+    /// and the text read there), written as `write`: where its rows stood
+    /// when it was first written since the list was refreshed, expecting
+    /// the line the write left.
     fn hold_row(
         &mut self,
         places: Vec<Place>,
-        target: &RowTarget,
-        listed: Option<usize>,
+        note: wren_core::model::NoteId,
+        listed: Option<(usize, &str)>,
         write: &RowWrite,
     ) {
-        let Some(line) = listed else {
+        let Some(listed) = listed else {
             return;
         };
         super::task_list::hold_written(
             &mut self.task_list.held,
             &mut self.task_list.holds,
-            target.note,
-            (line, &target.expect),
+            note,
+            listed,
             places,
             (write.line, &write.after),
+            (write.prints.map(|(_, left)| left), write.twinned.is_some()),
         );
-        self.rekey_selection(
-            target.note,
-            (line, &target.expect),
-            write.line,
-            &write.after,
-        );
+        self.rekey_selection(note, listed, write.line, &write.after);
     }
 
     /// The selection on the task at `line` of `note`, which read `was`,
@@ -503,8 +543,7 @@ impl App {
         source: &str,
     ) {
         if let Some(selected) = &mut self.task_list.selected {
-            if selected.key.note == note && selected.key.line == line && selected.key.source == was
-            {
+            if selected.key.line == line && selected.key.reading() == reading(note, line, was) {
                 selected.key = RowKey {
                     note,
                     line: moved,
@@ -597,21 +636,15 @@ impl App {
     /// where what opens next hangs: what it writes is for `target`.
     fn entry_of(&self, target: &RowTarget, entry: usize, generation: u64) -> Option<usize> {
         let listing = &self.task_list.listing;
-        let same = |entry: usize| {
-            listing.record(entry).is_some_and(|record| {
-                record.note == target.note
-                    && record.line == target.line
-                    && record.source == target.expect
-            })
-        };
-        if generation == self.task_list.generation && same(entry) {
-            return Some(entry);
-        }
         let key = RowKey {
             note: target.note,
             line: target.line,
             source: target.expect.clone(),
         };
+        let same = |entry: usize| (listing.record(entry)).is_some_and(|record| key.names(record));
+        if generation == self.task_list.generation && same(entry) {
+            return Some(entry);
+        }
         listing.find(&key, None)
     }
 
@@ -1144,6 +1177,216 @@ mod tests {
         }
     }
 
+    /// Ring 2's review (astra 6): undoing a write changes the hold of the
+    /// task undone and no other. A's own hold let go (R) and its twin B
+    /// held since, A's undo finds no hold on its line: B's, the one hold
+    /// that reads as A did, is B's still, on B's line. In a closed note
+    /// and in the open one.
+    #[test]
+    fn an_undo_never_takes_the_hold_of_a_twin() {
+        const DONE: &str = "- [x] same \u{2705} 2026-11-19";
+        let note_of = |title: &str| format!("# {title}\n\n- [ ] same\n{DONE}\n");
+        let (directory, mut app) = fixture_with("advanced", &note_of("A"), &note_of("B"));
+        let pick = |app: &mut App, title: &str, line: usize| {
+            let listing = &app.task_list.listing;
+            let entry = (listing.rows())
+                .find(|&row| {
+                    let record = listing.record(row).unwrap();
+                    record.line == line && record.path.as_path().ends_with(format!("{title}.md"))
+                })
+                .unwrap();
+            let generation = app.task_list.generation;
+            click(app, Click::Select { generation, entry });
+            assert_eq!(app.selected_row(), Some(entry));
+        };
+        let holds = |app: &App, title: &str| -> Vec<(usize, String)> {
+            let note = note(app, title);
+            (app.task_list.held.iter())
+                .filter(|hold| hold.note == note)
+                .map(|hold| (hold.line, hold.source.clone()))
+                .collect()
+        };
+        let text = |app: &App, title: &str| match title {
+            "A" => app.editor.text(),
+            _ => on_disk(&directory, title),
+        };
+        let undo = undo_key(&app);
+        for title in ["B", "A"] {
+            let twins = format!("# {title}\n\n{DONE}\n{DONE}\n");
+            // The first done: it reads as the second does. Its hold let go.
+            pick(&mut app, title, 2);
+            batch(&mut app, &[space()]);
+            assert_eq!(text(&app, title), twins, "{title}");
+            assert_eq!(holds(&app, title), [(2, DONE.to_owned())], "{title}");
+            batch(&mut app, &[letter("r")]);
+            assert!(app.task_list.held.is_empty(), "{title}");
+            // The second opened, and that undone: it is held, on its line.
+            pick(&mut app, title, 3);
+            batch(&mut app, &[space()]);
+            assert_eq!(holds(&app, title), [(3, "- [ ] same".to_owned())]);
+            batch(&mut app, std::slice::from_ref(&undo));
+            assert_eq!(text(&app, title), twins, "{title}");
+            assert_eq!(holds(&app, title), [(3, DONE.to_owned())], "{title}");
+            // The first's write undone: the bytes are the first's, and the
+            // second's hold is not moved onto the first's line.
+            batch(&mut app, std::slice::from_ref(&undo));
+            assert_eq!(text(&app, title), note_of(title), "{title}");
+            let said = notice(&app).unwrap_or_default();
+            assert!(
+                said.starts_with("Undone: ") && said.contains("wrote line 3 of"),
+                "{title}: {said}"
+            );
+            assert_eq!(holds(&app, title), [(3, DONE.to_owned())], "{title}");
+            batch(&mut app, &[letter("r")]);
+        }
+    }
+
+    /// A hold's print follows the view's own writes, so only a change from
+    /// outside lets a hold beside a twin go. Two identical tasks toggled
+    /// one after the other under the Open chip both stay where they stood,
+    /// each a twin of the other, through a third write to their note and
+    /// its undo, until R; in the open note and in a closed one. Then a task
+    /// line of the note changed outside: neither line proves which of the
+    /// two it holds, and both holds go.
+    #[test]
+    fn twins_the_view_wrote_stay_held_until_r_or_an_edit_outside() {
+        const DONE: &str = "- [x] Same \u{2705} 2026-11-19";
+        let note_of = |title: &str| format!("# {title}\n\n- [ ] Same\n- [ ] Same\n- [ ] Other\n");
+        for by_r in [true, false] {
+            let (directory, mut app) = fixture_with("advanced", &note_of("A"), &note_of("B"));
+            only_open(&mut app);
+            let pick = |app: &mut App, title: &str, line: usize| {
+                let listing = &app.task_list.listing;
+                let entry = (listing.rows())
+                    .find(|&row| {
+                        let record = listing.record(row).unwrap();
+                        record.line == line
+                            && record.path.as_path().ends_with(format!("{title}.md"))
+                    })
+                    .unwrap();
+                let generation = app.task_list.generation;
+                click(app, Click::Select { generation, entry });
+            };
+            let held = |app: &App, title: &str| -> Vec<(usize, bool)> {
+                let note = note(app, title);
+                (app.task_list.held.iter())
+                    .filter(|hold| hold.note == note)
+                    .map(|hold| (hold.line, hold.twinned))
+                    .collect()
+            };
+            for title in ["B", "A"] {
+                pick(&mut app, title, 2);
+                batch(&mut app, &[space()]);
+                assert_eq!(held(&app, title), [(2, false)], "{title}");
+                pick(&mut app, title, 3);
+                batch(&mut app, &[space()]);
+                // Both done, both shown, each known to have a twin.
+                assert_eq!(lines_in(&app, title), [2, 3, 4], "{title}");
+                assert_eq!(held(&app, title), [(2, true), (3, true)], "{title}");
+                // A third task of the note written by the view, and that
+                // undone: the two are held still.
+                pick(&mut app, title, 4);
+                batch(&mut app, &[letter("+")]);
+                assert_eq!(held(&app, title).len(), 3, "{title}");
+                assert_eq!(lines_in(&app, title), [2, 3, 4], "{title}");
+                let undo = undo_key(&app);
+                batch(&mut app, &[undo]);
+                assert_eq!(lines_in(&app, title), [2, 3, 4], "{title}");
+                assert_eq!(held(&app, title)[..2], [(2, true), (3, true)], "{title}");
+            }
+            let twins = format!("# B\n\n{DONE}\n{DONE}\n- [ ] Other\n");
+            assert_eq!(on_disk(&directory, "B"), twins);
+            if by_r {
+                batch(&mut app, &[letter("r")]);
+                assert!(app.task_list.held.is_empty());
+                assert_eq!(
+                    (lines_in(&app, "A"), lines_in(&app, "B")),
+                    (vec![4], vec![4])
+                );
+                continue;
+            }
+            // A task line of B changed outside: its two holds go, and A's
+            // stay.
+            write_b(&directory, &twins.replace("Other", "Another"));
+            refresh(&mut app);
+            assert_eq!(lines_in(&app, "B"), [4]);
+            assert_eq!(held(&app, "B"), [], "the third no longer reads as held");
+            assert_eq!(lines_in(&app, "A"), [2, 3, 4]);
+            assert_eq!(held(&app, "A")[..2], [(2, true), (3, true)]);
+        }
+    }
+
+    /// The fix round's review, finding 4: a hold made beside a twin is its
+    /// task's only while its note's task lines all read as they did. In a
+    /// note that starts with a byte order mark, the first task is done and
+    /// reads as the second: it is held, and shown though only open work
+    /// is. Its line and the mark deleted outside, the second stands on
+    /// line one reading as the hold expects, and is another task: the hold
+    /// is let go, and the second is not shown in the first's place.
+    #[test]
+    fn a_surviving_twin_never_inherits_a_hold() {
+        const DONE: &str = "- [x] lunch \u{2705} 2026-11-19";
+        let marked = format!("\u{feff}- [ ] lunch\n{DONE}\n- [ ] dinner\n");
+        let (directory, mut app) = fixture_with("advanced", A, &marked);
+        let open = super::super::task_list::CHIPS
+            .iter()
+            .position(|status| *status == StatusType::Open)
+            .unwrap();
+        click(&mut app, Click::Control(Control::Chip(open)));
+        assert_eq!(rows_in(&app, "B"), ["lunch", "dinner"]);
+        select(&mut app, "lunch");
+        batch(&mut app, &[space()]);
+        assert_eq!(
+            on_disk(&directory, "B"),
+            format!("\u{feff}{DONE}\n{DONE}\n- [ ] dinner\n")
+        );
+        assert_eq!(rows_in(&app, "B"), ["lunch", "dinner"], "held");
+        let held = &app.task_list.held;
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].line, held[0].twinned), (0, true));
+        // Another note changed: the hold stays.
+        let other = directory.path().join("workspace/Work/Tasks/A.md");
+        std::fs::write(&other, format!("{A}- [ ] More\n")).unwrap();
+        refresh(&mut app);
+        assert_eq!(app.task_list.held.len(), 1);
+        assert_eq!(rows_in(&app, "B"), ["lunch", "dinner"]);
+        // The first line and the mark deleted outside.
+        write_b(&directory, &format!("{DONE}\n- [ ] dinner\n"));
+        refresh(&mut app);
+        assert!(app.task_list.held.is_empty());
+        assert_eq!(rows_in(&app, "B"), ["dinner"], "the survivor is done");
+    }
+
+    /// The other half of that rule: an undo that finds its task on another
+    /// line than its hold has (the note's lines moved since, and the list
+    /// not yet built again) changes that very hold, known by its number.
+    #[test]
+    fn an_undo_that_finds_its_task_moved_keeps_its_own_hold() {
+        let (directory, mut app) = fixture();
+        select(&mut app, "Order lunch");
+        batch(&mut app, &[space()]);
+        let done = on_disk(&directory, "B");
+        let held = app.task_list.held.clone();
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].line, held[0].source.as_str()),
+            (2, &done[5..done.len() - 1])
+        );
+        write_b(&directory, &done.replace("# B\n\n", "# B\n\nIntro.\n\n"));
+        let undo = undo_key(&app);
+        batch(&mut app, &[undo]);
+        assert_eq!(
+            on_disk(&directory, "B"),
+            "# B\n\nIntro.\n\n- [ ] Order lunch\n"
+        );
+        let now = &app.task_list.held;
+        assert_eq!(now.len(), 1);
+        assert_eq!(
+            (now[0].id, now[0].line, now[0].source.as_str()),
+            (held[0].id, 4, LUNCH)
+        );
+    }
+
     #[test]
     fn rows_written_stay_put_until_r() {
         let (directory, mut app) = fixture();
@@ -1440,6 +1683,76 @@ mod tests {
         batch(&mut app, &[letter("h")]);
         assert_eq!(on_disk(&directory, "B"), theirs, "neither copy is the task");
         assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+    }
+
+    /// Ring 2's review, astra 2's case for a menu: opened on a task that
+    /// had no twin, its target carries no print. A twin written under the
+    /// task and listed, then the task renamed on disk before the list is
+    /// built again, the menu's choice is refused: the list shown has the
+    /// task beside a twin, so it is written only on its own line, in its
+    /// note as listed, and never at the one other line of its text.
+    #[test]
+    fn a_menu_opened_before_a_twin_came_never_writes_the_twin() {
+        const TWINS: &str = "# B\n\n- [ ] Order lunch\n- [ ] Order lunch\n";
+        const RENAMED: &str = "# B\n\n- [ ] Order brunch\n- [ ] Order lunch\n";
+        let (directory, mut app) = fixture();
+        let open_menu = |app: &mut App| {
+            right_click(app, "Order lunch");
+            assert_eq!(menu_kind(app), Some(MenuKind::Task));
+        };
+        open_menu(&mut app);
+        write_b(&directory, TWINS);
+        refresh(&mut app);
+        assert_eq!(menu_kind(&app), Some(MenuKind::Task), "the menu stays");
+        write_b(&directory, RENAMED);
+        batch(&mut app, &[letter("p")]);
+        batch(&mut app, &[letter("h")]);
+        assert_eq!(on_disk(&directory, "B"), RENAMED, "the twin is left");
+        assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+        assert!(!app.can_undo_task_write());
+        // With nothing changed once the twin is listed, the choice writes
+        // the menu's own task, on its line.
+        write_b(&directory, "# B\n\n- [ ] Order lunch\n");
+        refresh(&mut app);
+        open_menu(&mut app);
+        write_b(&directory, TWINS);
+        refresh(&mut app);
+        batch(&mut app, &[letter("p")]);
+        batch(&mut app, &[letter("h")]);
+        assert_eq!(
+            on_disk(&directory, "B"),
+            "# B\n\n- [ ] Order lunch \u{23eb}\n- [ ] Order lunch\n"
+        );
+    }
+
+    /// The fix round's review, finding 3: a menu opened on a task that had
+    /// no twin, whose note then has a paragraph written in above the task
+    /// and a twin under it, both listed. The list shown has two tasks that
+    /// read as the menu's, neither on the line it was opened on: the
+    /// menu's task is lost among them, and its choice is refused there
+    /// and then. Left to the lone task's rule, the first renamed on disk
+    /// before the list was built again, the choice was written at the
+    /// second, the one line that still read so.
+    #[test]
+    fn a_menu_whose_task_is_lost_among_twins_writes_nothing() {
+        const MOVED: &str = "# B\n\nA paragraph.\n\n- [ ] Order lunch\n- [ ] Order lunch\n";
+        const RENAMED: &str = "# B\n\nA paragraph.\n\n- [ ] Order brunch\n- [ ] Order lunch\n";
+        for renamed in [true, false] {
+            let (directory, mut app) = fixture();
+            select(&mut app, "Order lunch");
+            batch(&mut app, &[letter("p")]);
+            assert_eq!(menu_kind(&app), Some(MenuKind::Priority));
+            write_b(&directory, MOVED);
+            refresh(&mut app);
+            assert_eq!(menu_kind(&app), Some(MenuKind::Priority), "it stays");
+            let theirs = if renamed { RENAMED } else { MOVED };
+            write_b(&directory, theirs);
+            batch(&mut app, &[letter("h"), space()]);
+            assert_eq!(on_disk(&directory, "B"), theirs, "renamed: {renamed}");
+            assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+            assert_eq!(app.banner, None, "said once, in the message");
+            assert!(!app.can_undo_task_write());
+        }
     }
 
     #[test]

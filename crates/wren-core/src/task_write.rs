@@ -81,6 +81,11 @@ pub struct LineWrite {
     pub after: String,
     /// The bytes of `before` in the text.
     pub range: Range<usize>,
+    /// The print of the note's task lines as the plan read them, before
+    /// the change: with the print of the text written ([`prints_at`]),
+    /// what tells a note changed by this write alone from one another
+    /// program changed too.
+    pub print: TasksPrint,
 }
 
 impl LineWrite {
@@ -238,7 +243,16 @@ pub fn twinned_in(lines: &[(usize, &str)], line: usize) -> Option<TasksPrint> {
 /// [`twinned_in`] for the task lines of `source`: what a write leaves for
 /// the task it wrote, read from the text it wrote.
 pub fn twinned_at(source: &str, line: usize) -> Option<TasksPrint> {
-    twinned_in(&source_tasks(source), line)
+    prints_at(source, line).1
+}
+
+/// The print of the task lines of `source`, and again when the task on
+/// `line` has a twin among them ([`twinned_in`]): what a write leaves,
+/// read from the text it wrote, with one classification of it.
+pub fn prints_at(source: &str, line: usize) -> (TasksPrint, Option<TasksPrint>) {
+    let lines = source_tasks(source);
+    let print = TasksPrint::of(lines.iter().copied());
+    (print, twinned_in(&lines, line).map(|_| print))
 }
 
 /// [`locate`] for a task listed beside a twin (another task line of its
@@ -253,23 +267,36 @@ pub fn locate_listed(
     expect: &str,
     twinned: Option<TasksPrint>,
 ) -> Option<usize> {
-    let document = Document::new(source);
+    find_listed(&Document::new(source), source, line, expect, twinned).map(|(at, _)| at)
+}
+
+/// [`locate_listed`] in `document`, the lines of `source`, with the print
+/// of the note's task lines as they read.
+fn find_listed(
+    document: &Document,
+    source: &str,
+    line: usize,
+    expect: &str,
+    twinned: Option<TasksPrint>,
+) -> Option<(usize, TasksPrint)> {
     let expect = unmarked(expect);
     let tasks = tasks::task_lines(source);
     let reads = |at: usize| {
         let text = document.line(at);
         (if at == 0 { unmarked(text) } else { text }) == expect
     };
+    // From the task lines already found: the note is classified once.
+    let now = TasksPrint::of(tasks.iter().map(|&at| (at, document.line(at))));
     if let Some(print) = twinned {
-        let now = TasksPrint::of(source_tasks(source));
-        return (now == print && tasks.binary_search(&line).is_ok() && reads(line)).then_some(line);
+        return (now == print && tasks.binary_search(&line).is_ok() && reads(line))
+            .then_some((line, now));
     }
     if tasks.binary_search(&line).is_ok() && reads(line) {
-        return Some(line);
+        return Some((line, now));
     }
     let mut same = tasks.iter().copied().filter(|at| reads(*at));
     match (same.next(), same.next()) {
-        (Some(at), None) => Some(at),
+        (Some(at), None) => Some((at, now)),
         _ => None,
     }
 }
@@ -296,8 +323,9 @@ pub fn plan_listed_line(
     twinned: Option<TasksPrint>,
     change: &LineChange,
 ) -> Result<LineWrite, Refused> {
-    let at = locate_listed(source, line, expect, twinned).ok_or(Refused::Changed)?;
     let document = Document::new(source);
+    let (at, print) =
+        find_listed(&document, source, line, expect, twinned).ok_or(Refused::Changed)?;
     let before = document.line(at);
     let after = match change {
         LineChange::Change { change, today } => {
@@ -328,6 +356,7 @@ pub fn plan_listed_line(
         before: before.to_owned(),
         after,
         range: document.line_range(at),
+        print,
     };
     // A line written whole is still a task where it is: what undoes the
     // write looks for it among the note's tasks.
@@ -1012,6 +1041,52 @@ mod tests {
         assert_eq!(locate("", 0, "- [ ] one"), None);
     }
 
+    /// Ring 2's review (astra), finding 8: finding a twinned task
+    /// classifies its note once, for its line and for the print alike. A
+    /// line written whole is classified once more, as written: the write
+    /// can change which lines are tasks.
+    #[test]
+    fn a_twinned_task_is_found_with_one_classification_of_its_note() {
+        let twins = "- [ ] same\r\n- [ ] same\n\n```\n- [ ] same\n```\n- [/] other\n";
+        let listed = Some(TasksPrint::of_source(twins));
+        let count = |run: &dyn Fn()| {
+            let before = tasks::classified();
+            run();
+            tasks::classified() - before
+        };
+        assert_eq!(
+            count(&|| assert_eq!(locate_listed(twins, 1, "- [ ] same", listed), Some(1))),
+            1
+        );
+        assert_eq!(
+            count(&|| assert_eq!(locate(twins, 6, "- [/] other"), Some(6))),
+            1
+        );
+        let toggled = change(Change::ToggleDone);
+        assert_eq!(
+            count(&|| {
+                let plan = plan_listed_line(twins, 0, "- [ ] same", listed, &toggled).unwrap();
+                assert_eq!(plan.line, 0);
+            }),
+            1
+        );
+        let whole = LineChange::Line("- [x] same".into());
+        assert_eq!(
+            count(&|| {
+                let plan = plan_listed_line(twins, 1, "- [ ] same", listed, &whole).unwrap();
+                assert_eq!(plan.apply(twins).lines().nth(1), Some("- [x] same"));
+            }),
+            2,
+            "found, and the text written read once more"
+        );
+        // The print read from the lines found is the print of the source.
+        assert_eq!(locate_listed(twins, 0, "- [ ] same", listed), Some(0));
+        let moved = Some(TasksPrint::of_source(
+            "- [ ] same\n- [ ] same\n- [/] other\n",
+        ));
+        assert_eq!(locate_listed(twins, 0, "- [ ] same", moved), None);
+    }
+
     #[test]
     fn duplicate_lines_are_told_apart_only_by_their_place() {
         let source = "- [ ] same\ntext\n- [ ] same\n";
@@ -1045,6 +1120,15 @@ mod tests {
         assert_eq!(twinned_at(marked, 1), Some(TasksPrint::of_source(twins)));
         assert_eq!(twinned_at("- [ ] same\n- [ ] other\n", 0), None);
         assert_eq!(twinned_at(marked, 5), None, "no task there");
+        // A plan carries the print of the note as it found it, and the
+        // text it writes has its own, the task's too while it has a twin.
+        let plan = plan_line(twins, 0, "- [ ] same", &change(Change::ToggleDone)).unwrap();
+        assert_eq!(plan.print, TasksPrint::of_source(twins));
+        let text = plan.apply(twins);
+        assert_ne!(TasksPrint::of_source(&text), plan.print);
+        assert_eq!(prints_at(&text, 0), (TasksPrint::of_source(&text), None));
+        let both = TasksPrint::of_source(marked);
+        assert_eq!(prints_at(marked, 1), (both, Some(both)));
         // A line moved, or prose that moves a task line, changes the print;
         // prose that moves none does not.
         assert_ne!(

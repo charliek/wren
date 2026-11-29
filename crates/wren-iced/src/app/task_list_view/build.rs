@@ -211,12 +211,8 @@ impl App {
             .and_then(|selected| {
                 // The selection follows its task, never a twin that reads
                 // the same: the next key is for the task it shows.
-                let line = task_list::trace(&selected.key, &before.records, &list.listing.records)?;
-                let key = RowKey {
-                    line,
-                    ..selected.key.clone()
-                };
-                list.listing.locate(&key, Some(&selected.group))
+                let now = task_list::trace(&selected.key, &before.records, &list.listing.records)?;
+                (list.listing).locate(&RowKey::of(now), Some(&selected.group))
             })
             .or_else(|| {
                 // Gone, or lost among twins: the row now at its place, or
