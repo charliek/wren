@@ -457,8 +457,10 @@ def test_a_narrow_board_scrolls_sideways(tmp_path: Path, engine: str) -> None:
 
         def in_pane(description: str) -> bool:
             listing = state(app)
-            pane, at = listing["bounds"]["list"], card(listing, description)["bounds"]
-            return at is not None and at["x"] >= pane["x"] \
+            # Bounds are recorded as the view is drawn: a poll between a
+            # rebuild and its frame finds none yet, and waits for the frame.
+            pane, at = listing["bounds"].get("list"), card(listing, description)["bounds"]
+            return pane is not None and at is not None and at["x"] >= pane["x"] \
                 and at["x"] + at["width"] <= pane["x"] + pane["width"]
 
         wait_for(lambda: in_pane("Cancel the vendor call"), timeout=5,
