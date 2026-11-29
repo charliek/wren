@@ -96,7 +96,10 @@ if the file exists.
 | `[views."<path>"]` | The summary view's remembered filters for one scope, keyed by the section's, group's or note's path, or `"."` for the workspace. |
 
 A view's table holds only the keys that differ from the default, so a view
-left as it opens has no table:
+left as it opens has no table. Wren writes `layout` as
+`board` for the [board](tasks.md#the-board) and removes the key when it saves
+the list. A value Wren does not know reads as the list and is dropped the next
+time that scope's settings are saved:
 
 | Key | Values | Default |
 |---|---|---|
@@ -106,6 +109,7 @@ left as it opens has no table:
 | `hide_old` | `false` | `true` |
 | `due` | `overdue`, `earlier`, `today`, `week`, `next`, `later`, `none` | any date |
 | `priority` | `highest`, `high`, `medium`, `low`, `lowest`, `none` | any priority |
+| `layout` | `board` | the list |
 
 ```toml
 schema_version = 1
@@ -114,6 +118,9 @@ exclude = ["Reference/Templates"]
 [views."Work/Planning"]
 statuses = ["open", "doing"]
 group = "due"
+
+[views."Work/Projects"]
+layout = "board"
 ```
 
 Renaming or moving a section, group or note inside Wren carries its entries

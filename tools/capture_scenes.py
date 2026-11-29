@@ -578,7 +578,14 @@ def task_layout_scenes(client, shot_here) -> None:
         ("Open", 7), ("Doing", 1), ("Done", 3), ("Cancelled", 1)], columns
     assert [column["note"] for column in columns] == [None, None, "14 days", "14 days"]
     client.call("command.run", {"id": "view.collapse_columns"})
-    wait_for(fits, timeout=5, description="the pane wide enough for the four columns")
+    # macOS's default window (1024x640), which the harness cannot resize,
+    # leaves the pane narrower than four columns even with the browser
+    # collapsed: the board then scrolls sideways, and is shot as it shows.
+    try:
+        wait_for(fits, timeout=5, description="the pane wide enough for the four columns")
+    except TimeoutError:
+        print("note: the pane is narrower than four columns; the board scrolls sideways",
+              file=sys.stderr)
     # The overdue card, selected.
     state = view(click={"row": card(state, "Draft the Q1 plan")["row"]})
     assert card(state, "Draft the Q1 plan")["selected"]
