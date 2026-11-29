@@ -21,7 +21,7 @@ They share a lot of code, all of it by copying. Each copy then drifts. The quest
 1. **The direction.** A shared desktop library, and no iced fork for now.
 2. **The same guidance as `stridelabs-rust`.** The library follows the rules of the owner's shared backend crates (the `stridelabs-rust` repository, its `CLAUDE.md`). §4 restates them for desktop and marks what desktop adds.
 3. **Framework-agnostic where possible.** iced code is isolated so the other crates name no UI framework. The code must be usable from Roost's mobile app (Flutter, through `flutter_rust_bridge`) and from an experiment with another toolkit, GPUI being the one in mind. §5 is the rule.
-4. **A repository of its own.** The library is a sibling of `stridelabs-rust`, and not more crates inside it (§4). Its name and its owner on GitHub are open (§9); this note calls it `stridelabs-desktop` until they are settled.
+4. **A repository of its own.** The library is a sibling of `stridelabs-rust`, and not more crates inside it (§4). It is named **`deskkit`**, a public repository in the `stridelabs-ai` organization. Under the organization a `stridelabs-` prefix would only repeat the owner, and standard GitHub-hosted runners are free for a public repository there as under a personal account (GitHub's Actions billing page, read 2026-11-28). The crates take the same name as their prefix (§8).
 5. **The Python tooling lives in the same repository.** The harness client and its helpers are a package in the library's repository that apps pin by tag through `uv`, so one tag covers a Rust test socket and the Python client that speaks to it.
 6. **Turning hinting off on macOS is a feature on the shared swash patch.** The feature (`disable-macos-hinting`, say) is off by default, so glyphs are hinted as upstream and Wren hint them. Roost enables it and keeps its unhinted macOS text. No app's rendering changes on adoption, and each app can try the other setting in its own build before choosing.
 7. **Weight of evidence.** Roost's needs set the bar, Wren's come second, and Cadence consumes what is shared without driving it. This is `stridelabs-rust`'s "evidence from production apps outweighs evidence from experimental ones".
@@ -61,7 +61,7 @@ Not worth sharing: command palette views, drag and drop over an app's own model,
 
 ## 4. The library, and its rules
 
-A sibling repository to `stridelabs-rust`, named **`stridelabs-desktop`** (decided, §2). It is library-only: no binary and no app. It is not part of `stridelabs-rust` because that workspace versions in lockstep: every desktop change would advance the one version its backend consumers follow, giving them releases with nothing in them, and its gate would gain macOS runners and the whole iced graph.
+A sibling repository to `stridelabs-rust`, named **`deskkit`** (decided, §2). It is library-only: no binary and no app. It is not part of `stridelabs-rust` because that workspace versions in lockstep: every desktop change would advance the one version its backend consumers follow, giving them releases with nothing in them, and its gate would gain macOS runners and the whole iced graph.
 
 The rules are `stridelabs-rust`'s, restated. Where a rule goes further than its source, it says so.
 
@@ -179,7 +179,7 @@ The one difference between the two copies is that Roost's turns hinting off on m
 - **Wren cannot move first.** Its own plan allows no iced upgrade while the classic editor engine exists (`discovery/markdown-editor.md`), and it still does. Wren also carries a fork of iced's `text_editor` widget, the largest thing to re-port.
 - **Cadence is the natural canary:** the smallest app and the least used. It renders in software only, so it tests `vello_cpu` first.
 - **Roost moves last,** after the adapter crate and one other app have run on 0.15.
-- **The adapter crate and lockstep versions.** While apps sit on different iced versions, the adapter cannot serve both from one tag. That choice waits for the port (§9, item 2).
+- **The adapter crate and lockstep versions.** While apps sit on different iced versions, the adapter cannot serve both from one tag. That choice waits for the port (§9).
 
 ## 8. What to extract, and in what order
 
@@ -197,15 +197,15 @@ Each extraction follows `stridelabs-rust`'s practice: lift from the best existin
 
 Steps 1 to 4 involve no iced code, so they survive any iced upgrade. They are also where most of the duplication is.
 
-The crates those steps create, in order. The names are placeholders until the repository's name is settled (§9); each crate is added when its first code arrives, never as an empty scaffold.
+The crates those steps create, in order. They take the repository's name as their prefix, which keeps an unpublished crate from sharing a name with one on crates.io (`deskkit` and `deskkit-core` were free there on 2026-11-28). Each crate is added when its first code arrives, never as an empty scaffold.
 
 | Step | Crate | Layer (§5.2) |
 |---|---|---|
 | 1 | a patched `swash` 0.2.10, vendored; not a library crate | none: a third-party patch (§6) |
-| 2 | `stridelabs-desktop-macos` | macOS |
-| 3 | `stridelabs-desktop-shell` | Shell |
-| 4 | `stridelabs-desktop-core` | Core |
-| 5 | `stridelabs-desktop-iced` | Framework adapter |
+| 2 | `deskkit-macos` | macOS |
+| 3 | `deskkit-shell` | Shell |
+| 4 | `deskkit-core` | Core |
+| 5 | `deskkit-iced` | Framework adapter |
 
 `core` depends on no other crate here, `shell` may depend on `core`, `macos` depends on neither, and `iced` sits on `core` and `shell`. A mobile build takes `core` only.
 
@@ -217,8 +217,7 @@ Things step 4 has to reconcile:
 
 ## 9. Open decisions
 
-1. **The repository's owner and name.** The owner is considering the `stridelabs-ai` organization, as a public repository, in place of a personal account. Standard GitHub-hosted runners are free for public repositories under either (GitHub's Actions billing page, read 2026-11-28); the limit on concurrent jobs follows the owning account's plan (20 on Free, 5 of them macOS). Under the organization a `stridelabs-` prefix on the repository repeats the owner, so the name is open too. Crate names keep a prefix of their own whatever the repository is called: an unpublished crate that shares a name with one on crates.io is confusing in a dependency tree.
-2. **The adapter crate across an iced upgrade. Deferred: nothing to decide or build until iced 0.15 is released and an app starts its port.** No iced upgrade is planned. When one is, the choice is a short-lived maintenance branch for the old iced version, or adapters in their own repository with their own tags. The second would split the Rust test socket from the Python client that one tag is meant to cover (§2, item 5), so it reopens that decision. Leaning to the maintenance branch, with the apps ported close together to keep the window short.
+1. **The adapter crate across an iced upgrade. Deferred: nothing to decide or build until iced 0.15 is released and an app starts its port.** No iced upgrade is planned. When one is, the choice is a short-lived maintenance branch for the old iced version, or adapters in their own repository with their own tags. The second would split the Rust test socket from the Python client that one tag is meant to cover (§2, item 5), so it reopens that decision. Leaning to the maintenance branch, with the apps ported close together to keep the window short.
 
 ## 10. Costs, stated plainly
 
