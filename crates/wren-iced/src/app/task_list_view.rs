@@ -10,7 +10,9 @@
 //!   heights, and the scrolled-out ones are one space each.
 //! - **Keys** (the view has the keyboard, [`crate::list_keys`]): ↑/↓ and
 //!   j/k move the selection, Home and End, Page Up and Page Down, ↵ opens
-//!   the note at the task's line. Tab and Shift+Tab walk the scope chip,
+//!   the note at the task's line. On the board ← and → move it to the
+//!   nearest card of the next column, ↑/↓ within a column, and ⇧← and ⇧→
+//!   move the selected card to the next column (`board_keys.rs`). Tab and Shift+Tab walk the scope chip,
 //!   the filters and the list, round the ends; on a control, ↵ or Space
 //!   presses it, ← and → step to the next control, and Escape gives the
 //!   keyboard back to the list. A menu over the view takes the keys while
@@ -54,8 +56,9 @@
 //!   Group by are hidden, and are no Tab stops.
 //! - **Its parts:** what a layout of the view shares is apart from each
 //!   layout's own (`list.rs`: the list's body, rows, selection and keys;
-//!   `board.rs`: the board's columns, their scrolling and its keys, with
-//!   `card.rs` a card's shape and drawing).
+//!   `board.rs`: the board's columns and their scrolling, with
+//!   `board_keys.rs` its own keys and `card.rs` a card's shape and
+//!   drawing).
 //!   `build.rs` builds the listing, `controls.rs` is the bar of filters
 //!   and the menus it opens, `menu.rs` the menu over the view, `keys.rs`
 //!   and `clicks.rs` read the view's input, `copies.rs` holds the app's
@@ -72,6 +75,7 @@ use super::tasks_view::Scope;
 use crate::list_keys::Drawn;
 
 mod board;
+mod board_keys;
 mod build;
 mod card;
 mod clicks;

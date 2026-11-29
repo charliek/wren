@@ -16,6 +16,12 @@ at once and keeps it shown, another write holds it where it stands, and R
 lets the cards go where they belong. In a pane narrower than four columns
 of the least width the board scrolls sideways.
 
+The board's own keys (item 12.3; §11): ← and → select the nearest card of
+the next column with cards, ↑ and ↓ move within a column, and ⇧← and ⇧→
+move the selected card to the next column, as one line edit whose done and
+cancelled stamps follow, with "Moved to <column>" and Undo. Past the first
+or last column nothing is written; a stale card's move is refused.
+
 ``tasks.view`` with ``"list": true`` reports ``layout`` (``"list"`` or
 ``"board"``) and ``board`` (``null`` on the list): its ``columns``, each
 with its ``cards``, and how far it is scrolled sideways. ``rows`` are then
@@ -46,13 +52,14 @@ from tools.wrentest.test_navigation import activate, command, core, gateway, ite
 from tools.wrentest.test_setup import artifact_directory
 from tools.wrentest.test_tasks_view_list import ROADMAP, STANDUP, TODAY, choose, click, press, \
     show, state, tasks_toml, workspace
-from tools.wrentest.ui import WrenApp, wait_for
+from tools.wrentest.ui import WrenApp, native_mod, wait_for
 
 SETTINGS = "tasks = {tasks}\nboards = on\ntasks-me = sam, sam.lee\neditor-engine = {engine}\n"
 COLUMNS = [{"status": "open", "label": "Open"}, {"status": "doing", "label": "Doing"},
            {"status": "done", "label": "Done"}, {"status": "cancelled", "label": "Cancelled"}]
 LIST_ONLY = {"chip:open", "chip:doing", "chip:done", "chip:cancelled", "show_all", "group"}
 BOARD_FILE = 'schema_version = 1\n\n[views."."]\nlayout = "board"\n'
+BOARD_HINT = "⇧←→ move · Space toggle · S D P · E edit · F2 rename · ↵ open · R refresh"
 
 
 @contextmanager
@@ -113,7 +120,7 @@ def test_the_switch_shows_the_board_and_only_the_board_is_written(
         assert [{"status": column["status"], "label": column["label"]}
                 for column in listing["board"]["columns"]] == COLUMNS
         assert listing["focus"] == "list", "a click leaves the keyboard with the body"
-        assert listing["hint"] == "", "no list key is named on the board"
+        assert listing["hint"] == BOARD_HINT, "the board names its own keys (item 12.3)"
         assert tasks_toml(root) == BOARD_FILE
         # Only what the board draws is drawn: no chip, Show all or Group by.
         names = drawn(app, "scope", "layout", "owner", "due", "priority", "hide_old")
@@ -498,6 +505,106 @@ def test_a_narrow_board_scrolls_sideways(tmp_path: Path, engine: str) -> None:
             app.client.call("tasks.view", {"scroll": {"x": 0}})
 
 
+def selected_card(listing: dict) -> str:
+    chosen = [card["description"] for column in listing["board"]["columns"]
+              for card in column["cards"] if card["selected"]]
+    assert len(chosen) == 1, chosen
+    return chosen[0]
+
+
+def notice(app: WrenApp) -> dict | None:
+    return app.client.call("tasks.entry")["notice"]
+
+
+def test_the_arrows_move_the_selection_across_and_within_columns(
+        tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "arrows", engine) as app:
+        show(app)
+        listing = press(app, "b")
+        assert selected_card(listing) == "Order badges"
+        # Within a column, stopping at its ends.
+        assert selected_card(press(app, "down")) == OPEN[2]
+        assert selected_card(press(app, "j")) == OPEN[3]
+        assert selected_card(press(app, "home")) == OPEN[0]
+        assert selected_card(press(app, "up")) == OPEN[0]
+        assert selected_card(press(app, "end")) == OPEN[6]
+        assert selected_card(press(app, "down")) == OPEN[6]
+        # Across, to the nearest card of the next column with cards.
+        assert selected_card(press(app, "home")) == OPEN[0]
+        assert selected_card(press(app, "right")) == "Review the budget @sam"
+        assert selected_card(press(app, "right")) == DONE[0]
+        assert selected_card(press(app, "right")) == "Cancel the vendor call"
+        assert selected_card(press(app, "right")) == "Cancel the vendor call", "the last"
+        assert selected_card(press(app, "left")) == DONE[0]
+        # The footer names the board's keys, its move first.
+        assert state(app)["hint"] == BOARD_HINT
+
+
+def test_shift_arrows_move_the_card_and_undo_puts_it_back(tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "move", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        press(app, "b")
+        # Open is the first column: ⇧← writes nothing and says nothing.
+        listing = press(app, "left", "shift")
+        assert cards(listing, "open") == OPEN and notice(app) is None
+        moves = [("doing", "Doing", "- [/] Order badges 🔺\n"),
+                 ("done", "Done", "- [x] Order badges 🔺 ✅ 2026-11-19\n"),
+                 ("cancelled", "Cancelled", "- [-] Order badges 🔺 ❌ 2026-11-19\n")]
+        for status, label, line in moves:
+            listing = press(app, "right", "shift")
+            saved(root, STANDUP, line)
+            assert "Order badges" in cards(listing, status), listing["board"]
+            assert selected_card(listing) == "Order badges"
+            shown = notice(app)
+            assert shown["text"] == f"Moved to {label} · wrote line 5 of {STANDUP}", shown
+            assert shown["undo"], shown
+        # Cancelled is the last column.
+        listing = press(app, "right", "shift")
+        assert "Order badges" in cards(listing, "cancelled")
+        assert notice(app)["text"].startswith("Moved to Cancelled")
+        # The undo chord takes each move back, newest first.
+        for undone, line in [("Cancelled", moves[1][2]), ("Done", moves[0][2]),
+                             ("Doing", "- [ ] Order badges 🔺\n")]:
+            listing = press(app, "z", "mod")
+            saved(root, STANDUP, line)
+            assert notice(app)["text"] == (
+                f"Undone: Moved to {undone} · wrote line 5 of {STANDUP}")
+        assert cards(listing, "open") == OPEN, "back where it stood"
+        assert selected_card(listing) == "Order badges"
+        # The message's Undo takes a move back too.
+        press(app, "right", "shift")
+        saved(root, STANDUP, moves[0][2])
+        app.client.call("tasks.entry", {"undo": True})
+        saved(root, STANDUP, "- [ ] Order badges 🔺\n")
+        assert cards(state(app), "open") == OPEN
+
+
+def test_a_stale_cards_move_is_refused(tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "stale", engine) as app:
+        root = workspace(tmp_path)
+        show(app)
+        press(app, "b")
+        pick(app, "Draft the Q1 plan")
+        path = root / ROADMAP
+        theirs = path.read_text(encoding="utf-8").replace("Draft the Q1 plan", "Draft the plan")
+        path.write_text(theirs, encoding="utf-8")
+        press(app, "right", "shift")
+        # ⇧→ is refused as stale, unless the watcher's rescan came first and
+        # ⇧→ moved the card as the board then showed it. Their edit is
+        # never lost either way.
+        shown = notice(app)
+        if shown and shown["text"] == "This task changed; the list was refreshed":
+            assert path.read_text(encoding="utf-8") == theirs
+            assert not shown["undo"], shown
+        else:
+            assert "- [/] Draft the plan" in path.read_text(encoding="utf-8")
+        listing = wait_for(lambda: (lambda now: now if "Draft the plan" in [
+            row["description"] for row in now["rows"]] else None)(state(app)),
+            timeout=5, description="the board shows the note as it is")
+        assert "Draft the Q1 plan" not in [row["description"] for row in listing["rows"]]
+
+
 @pytest.mark.parametrize("off_engine", sorted({"classic", *selected_engines()}))
 def test_with_tasks_off_there_is_no_command_key_or_file(tmp_path: Path, off_engine: str) -> None:
     root = workspace(tmp_path)
@@ -594,3 +701,36 @@ def test_native_b_and_a_click_on_each_segment(tmp_path: Path, engine: str) -> No
         wait_for(lambda: state(app)["layout"] == "list", timeout=5,
                  description="a click on List shows the list")
         assert tasks_toml(workspace(tmp_path)) == "schema_version = 1\n"
+
+
+@pytest.mark.native_x11
+def test_native_shift_right_moves_a_card_and_the_mod_chords(tmp_path: Path, engine: str) -> None:
+    with board_app(tmp_path, "native-move", engine) as app:
+        root = workspace(tmp_path)
+        windows = xdo("search", "--onlyvisible", "--pid", str(app.pid)).splitlines()
+        assert len(windows) == 1, windows
+        window = windows[0]
+        xdo("windowfocus", "--sync", window)
+        show(app)
+        xdo("key", "b")
+        wait_for(lambda: state(app)["layout"] == "board", timeout=5,
+                 description="B shows the board")
+        pick(app, "Draft the Q1 plan")
+        line = "- [ ] Draft the Q1 plan ⏫ 📅 2026-11-17"
+        assert line in (root / ROADMAP).read_text(encoding="utf-8")
+        # ⇧→: to Doing, one line edit.
+        xdo("key", "--window", window, "--clearmodifiers", "shift+Right")
+        saved(root, ROADMAP, "- [/] Draft the Q1 plan ⏫ 📅 2026-11-17")
+        wait_for(lambda: "Draft the Q1 plan" in cards(state(app), "doing"), timeout=5,
+                 description="the card in Doing")
+        # Mod+Z undoes the move.
+        xdo("key", "--window", window, "--clearmodifiers", native_mod("z"))
+        saved(root, ROADMAP, line)
+        wait_for(lambda: "Draft the Q1 plan" in cards(state(app), "open"), timeout=5,
+                 description="the card back in Open")
+        # Mod+Enter toggles it done, and Mod+Z takes that back too.
+        xdo("key", "--window", window, "--clearmodifiers", native_mod("Return"))
+        saved(root, ROADMAP, "- [x] Draft the Q1 plan ⏫ 📅 2026-11-17 ✅ 2026-11-19")
+        xdo("key", "--window", window, "--clearmodifiers", native_mod("z"))
+        saved(root, ROADMAP, line)
+        assert selected_card(state(app)) == "Draft the Q1 plan"

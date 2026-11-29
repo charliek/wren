@@ -39,9 +39,11 @@
 //! Writes from the view (item 9.1), each through the function the view's
 //! keys and menus call (`task_target.rs`); with tasks off each answers
 //! `{"tasks": false}` and does nothing:
-//! `{"write": {"path", "line", "expect"?, "change"}}` changes the task on
-//! that line of the note (`expect` is the line a row holds, for a row out
-//! of date; without it, the task the index has there), where `change` is
+//! `{"write": {"path", "line", "expect"?, "twinned"?, "change"}}` changes
+//! the task on that line of the note (`expect` is the line a row holds, for
+//! a row out of date, and `twinned` whether it was listed beside a twin;
+//! without `expect`, the task the index has there, twinned as the index
+//! lists it), where `change` is
 //! `"toggle"`, `"cycle"`, `"raise"`, `"lower"`, or an object with one of
 //! `status`, `due`, `priority`, `add_owner`, `remove_owner`,
 //! `description`, or `line` (the whole line); `{"hide": {"path",

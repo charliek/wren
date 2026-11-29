@@ -37,7 +37,8 @@ status chip, grouped by due date and by owner, an empty list with its hint,
 and the scope menu open; then the List | Board switch (item 12.1) with the
 keyboard on it, and the board (item 12.2): its four columns of cards with
 one selected, a card's description edited in place and its status menu,
-the board filtered by owner with columns empty, and in a pane too narrow
+the message after ⇧→ moved a card (item 12.3), the board filtered by
+owner with columns empty, and in a pane too narrow
 for it at its left and scrolled sideways; then a row's writes (item 10.4): its status,
 priority and task menus, the calendar and the form over it, the message
 with Undo after a write, and a row held in place under the Open chip after
@@ -546,7 +547,8 @@ def task_layout_scenes(client, shot_here) -> None:
     status menu; and the board filtered by owner, with three columns empty.
     With the columns back the pane is narrower than four columns of the
     least width: the board at its left, then scrolled sideways to its last
-    column by selecting a card there. The list is put back, so
+    column by selecting a card there. Between them, the message after ⇧→
+    moved a card (item 12.3), undone after its scene. The list is put back, so
     `.wren/tasks.toml` ends with no view."""
     def view(**params):
         return client.call("tasks.view", {**params, "list": True})["list"]
@@ -587,6 +589,19 @@ def task_layout_scenes(client, shot_here) -> None:
     assert state["menu"] and state["menu"]["for"] == "row_status", state["menu"]
     shot_here("task-board-status-menu")
     press("escape")
+    # ⇧→ moves the card to Doing (item 12.3): the message after a move,
+    # with Undo. Undone and dismissed, the board is as it was.
+    state = view(key={"key": "right", "mods": ["shift"]})
+    doing = [card["description"] for card in state["board"]["columns"][1]["cards"]]
+    assert "Draft the Q1 plan" in doing and card(state, "Draft the Q1 plan")["selected"], doing
+    notice = client.call("tasks.entry")["notice"]
+    assert notice["text"].startswith("Moved to Doing · wrote line 3 of ") and notice["undo"], notice
+    shot_here("task-board-moved")
+    client.call("tasks.entry", {"undo": True})
+    assert client.call("tasks.entry")["notice"]["text"].startswith("Undone: Moved to Doing")
+    client.call("tasks.entry", {"dismiss": True})
+    assert client.call("tasks.entry")["notice"] is None
+    assert card(view(), "Draft the Q1 plan")["selected"]
     # Priya's two open cards: Doing, Done and Cancelled stand empty.
     assert view(click={"control": "owner"})["menu"]["for"] == "owner"
     state = view(click={"menu": "@priya"})

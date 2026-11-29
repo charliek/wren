@@ -25,10 +25,11 @@
 //!   when the settled board does not build it; the user scrolling its
 //!   column, or the board until its column is cut off, ends it too.
 //! - **Keys.** A row's keys act on the selected card: Space and the toggle
-//!   chord, S, P, D, E, `+`, `-`, F2, Enter, R and the undo chord. Moving
-//!   the selection and moving a card (the arrows, ⇧← and ⇧→) are item
-//!   12.3's, and a card's clicks and its drag item 12.4's: a card records
-//!   where it was drawn (`Control::Row`, `Control::Cell`) for both.
+//!   chord, S, P, D, E, `+`, `-`, F2, Enter, R and the undo chord. The
+//!   arrows, which move the selection, and ⇧← and ⇧→, which move the card,
+//!   are the board's own ([`super::board_keys`]). A card's clicks and its
+//!   drag are item 12.4's: a card records where it was drawn
+//!   (`Control::Row`, `Control::Cell`) for both.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -607,9 +608,9 @@ impl App {
     }
 
     /// A key for the board itself, which has the keyboard: a row's keys
-    /// act on the selected card, and Enter opens its note. Returns whether
-    /// it stops its batch. The keys that move the selection and the card
-    /// are item 12.3's.
+    /// act on the selected card, Enter opens its note, and the board's own
+    /// keys move the selection or the card ([`App::task_board_key`]). Returns
+    /// whether it stops its batch.
     pub(super) fn board_press(&mut self, press: &Press) -> (Task<Message>, bool) {
         if let Some(act) = crate::app::task_rows::RowAct::of(press) {
             return self.row_key(act);
@@ -621,7 +622,7 @@ impl App {
                 None => (Task::none(), false),
             };
         }
-        (Task::none(), false)
+        self.task_board_key(press)
     }
 
     /// Scroll the column at `column` to `offset`, or with no column the
@@ -732,9 +733,8 @@ mod tests {
         // A click on the segment pressed changes nothing.
         click(&mut app, Click::Layout(Layout::Board));
         assert_eq!(layout(&app), Layout::Board);
-        // The board's hint names no list key.
-        assert_eq!(app.task_view_hint(), "");
-        assert_eq!(app.task_list_hint(10_000.0), "");
+        // The board's hint names its own keys (item 12.3).
+        assert_eq!(app.task_view_hint(), super::super::footer::BOARD_HINT);
 
         // `B`, and Shift+B, while the body has the keyboard.
         batch(&mut app, &[letter("b")]);

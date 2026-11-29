@@ -109,13 +109,18 @@ pub enum Op {
     /// on the bytes read, and makes no conflict copy. Once the line cannot
     /// be found, or the file changed under the write, nothing is written,
     /// the note is read again and the op fails with
-    /// [`task_write::CHANGED`]. The open note is refused: its editor is
-    /// its one writer, and a frontend applies [`task_write::plan_line`] to
-    /// that. Refused while tasks are off.
+    /// [`task_write::CHANGED`]. A task listed beside a twin (another task
+    /// line of the note read the same) carries the print of the note's task
+    /// lines as listed in `twinned`, and is found only on its own line while
+    /// they still read so ([`task_write::locate_listed`]). The open note is refused: its
+    /// editor is its one writer, and a frontend applies
+    /// [`task_write::plan_listed_line`] to that. Refused while tasks are
+    /// off.
     EditTaskLine {
         note: NoteId,
         line: usize,
         expect: String,
+        twinned: Option<task_write::TasksPrint>,
         change: LineChange,
     },
     /// "Hide tasks in this note": set or take away `tasks: off` in the
@@ -161,12 +166,16 @@ pub enum Event {
     Warning(String),
     /// [`Op::EditTaskLine`] wrote line `line` of a note that is not open:
     /// it read `before` and reads `after` now, each without its ending.
-    /// Undoing it expects `after` there and writes `before`.
+    /// Undoing it expects `after` there and writes `before`. `twinned` is
+    /// the print of the note's task lines as written when line `line` has
+    /// a twin in them now ([`task_write::twinned_at`]), which what changes
+    /// the task next, its undo too, carries.
     TaskLineWritten {
         note: NoteId,
         line: usize,
         before: String,
         after: String,
+        twinned: Option<task_write::TasksPrint>,
     },
     /// [`Op::EditTaskSwitch`] changed the front matter of a note that is
     /// not open from `before` to `after`
@@ -951,9 +960,10 @@ impl Session {
                 note,
                 line,
                 expect,
+                twinned,
                 change,
             } => self.write_closed(note, now, events, task_write::CHANGED, |source| {
-                let write = task_write::plan_line(source, line, &expect, &change)?;
+                let write = task_write::plan_listed_line(source, line, &expect, twinned, &change)?;
                 if !write.changes() {
                     return Ok(Planned::Kept(Some(Event::TaskLineKept {
                         note,
@@ -965,6 +975,7 @@ impl Session {
                 let written = Event::TaskLineWritten {
                     note,
                     line: write.line,
+                    twinned: task_write::twinned_at(&text, write.line),
                     before: write.before,
                     after: write.after,
                 };

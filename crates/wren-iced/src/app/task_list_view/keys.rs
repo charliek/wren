@@ -2,8 +2,8 @@
 //! the app's shortcuts run in place, a held key's repeats, the menu over
 //! the view, Tab and the arrows over the controls, and `B`, which flips
 //! the layout while the list or the board has the keyboard. The list's own
-//! keys, which move its selection, are in [`super::list`], the board's in
-//! [`super::board`].
+//! keys, which move its selection, are in [`super::list`], the board's,
+//! which move its selection and its cards, in [`super::board_keys`].
 
 use iced::keyboard::key::Named;
 use iced::keyboard::Key;
@@ -183,9 +183,9 @@ impl App {
     }
 
     /// Whether a repeat of `press`, whose copy for the app is `copy`, does
-    /// nothing: Space, Enter, the toggle and undo chords, + and -, and
-    /// every key that opens something (S, P, D, E, F2, ↓ on a control with
-    /// a menu), and on an open menu all but its arrows.
+    /// nothing: Space, Enter, the toggle and undo chords, + and -, ⇧← and
+    /// ⇧→ on the board, every key that opens something (S, P, D, E, F2, ↓
+    /// on a control with a menu), and on an open menu all but its arrows.
     fn ignores_repeat(&self, press: &Press, copy: Option<&AppCopy>) -> bool {
         use crate::app::task_rows::RowAct;
         match copy {
@@ -217,6 +217,8 @@ impl App {
                     )
                     || (press.key == Key::Named(Named::ArrowDown)
                         && self.task_list.focus.is_some_and(Control::opens_menu))
+                    || (self.task_list.focus.is_none()
+                        && super::board_keys::card_move(press).is_some())
             }
         }
     }

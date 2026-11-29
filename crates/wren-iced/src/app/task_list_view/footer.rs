@@ -20,6 +20,12 @@ const HINT_SEPARATOR: &str = " \u{b7} ";
 pub(in crate::app) const HINT: &str =
     "Space toggle \u{b7} S D P \u{b7} E edit \u{b7} F2 rename \u{b7} \u{21b5} open \u{b7} R refresh";
 
+/// What the footer says the board's keys are: its own move first, which
+/// gives way last, then the row's keys the cards share.
+pub(in crate::app) const BOARD_HINT: &str =
+    "\u{21e7}\u{2190}\u{2192} move \u{b7} Space toggle \u{b7} \
+    S D P \u{b7} E edit \u{b7} F2 rename \u{b7} \u{21b5} open \u{b7} R refresh";
+
 impl App {
     /// The pane's footer under the view, `width` wide: its counts, what it
     /// leaves out, and as much of its keys' hint as the room they leave
@@ -61,12 +67,11 @@ impl App {
         line.into()
     }
 
-    /// What the footer says the keys of the layout shown are: the list's,
-    /// and none on the board, whose keys are item 12.3's to name.
+    /// What the footer says the keys of the layout shown are.
     pub(in crate::app) fn task_view_hint(&self) -> &'static str {
         match self.task_list.layout() {
             Layout::List => HINT,
-            Layout::Board => "",
+            Layout::Board => BOARD_HINT,
         }
     }
 
@@ -174,5 +179,30 @@ mod tests {
                 "{shown:?}"
             );
         }
+    }
+
+    /// On the board the hint names its move first, so it gives way last,
+    /// then the keys the cards share with the list's rows; in a narrow
+    /// pane it drops whole pieces from its end as the list's does.
+    #[test]
+    fn the_boards_hint_names_its_move_and_gives_way_from_its_end() {
+        crate::fonts::load();
+        let (_directory, mut app) = fixture();
+        batch(&mut app, &[letter("b")]);
+        assert_eq!(app.task_view_hint(), BOARD_HINT);
+        let pieces: Vec<&str> = BOARD_HINT.split(HINT_SEPARATOR).collect();
+        assert_eq!(pieces[0], "\u{21e7}\u{2190}\u{2192} move");
+        assert_eq!(
+            pieces[1..],
+            HINT.split(HINT_SEPARATOR).collect::<Vec<_>>()[..]
+        );
+        assert_eq!(app.task_list_hint(10_000.0), BOARD_HINT);
+        let width = |text: &str| crate::app::task_footer::label_width(text, 11.0, fonts::UI);
+        let first = width(pieces[0]);
+        assert_eq!(app.task_list_hint(first), pieces[0]);
+        assert_eq!(app.task_list_hint(first - 0.5), "");
+        let two = first + width(HINT_SEPARATOR) + width(pieces[1]);
+        assert_eq!(app.task_list_hint(two), pieces[..2].join(HINT_SEPARATOR));
+        assert_eq!(app.task_list_hint(two - 0.5), pieces[0]);
     }
 }

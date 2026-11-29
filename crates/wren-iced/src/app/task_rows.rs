@@ -25,8 +25,8 @@
 //!   refreshed", the list shows the note as it is now, and the rest of
 //!   the batch is dropped: it was typed for the row refused.
 //! - **A held key** repeats nothing that writes or opens: Space, the
-//!   toggle and undo chords, Enter, S, P, D, E, F2, + and - act once
-//!   (`task_list_view.rs`).
+//!   toggle and undo chords, Enter, S, P, D, E, F2, + and -, and on the
+//!   board ⇧← and ⇧→, act once (`task_list_view/keys.rs`).
 //! - **Rows stay put until R.** A task written keeps each of its rows in
 //!   its group and at its place there, and stays shown whatever the filters
 //!   say of it now ([`super::task_list::Hold`]), so the next key acts on the
@@ -119,6 +119,8 @@ pub(super) enum What {
     Saved,
     /// The description edited in place.
     Description,
+    /// ⇧← or ⇧→ on a card of the board: the status of its column.
+    Moved(StatusType),
 }
 
 impl What {
@@ -142,6 +144,9 @@ impl What {
             Self::Due(None) => "Due date cleared".into(),
             Self::Saved => "Saved".into(),
             Self::Description => "Description changed".into(),
+            Self::Moved(column) => {
+                format!("Moved to {}", super::task_list::column_name(column))
+            }
         }
     }
 
@@ -168,9 +173,9 @@ impl App {
         self.task_list.listing.record(entry).map(|_| entry)
     }
 
-    fn entry_task(&self, entry: usize) -> Option<RowTask> {
+    pub(super) fn entry_task(&self, entry: usize) -> Option<RowTask> {
         self.task_list.listing.record(entry).map(|record| RowTask {
-            target: RowTarget::of(record),
+            target: RowTarget::listed(record, &self.task_list.listing.records),
             boxed: record.box_at,
         })
     }
@@ -1077,6 +1082,62 @@ mod tests {
         assert_eq!(app.banner, None, "said once, in the message");
         assert!(rows(&app).contains(&"Order dinner".to_owned()));
         assert!(!rows(&app).contains(&"Order lunch".to_owned()));
+    }
+
+    /// Review of item 12.3, finding 1, and of 12.4, finding 1: a row listed
+    /// beside a twin (another task line of its note that read the same) is
+    /// refused once its note's task lines changed before the list was built
+    /// again: its line renamed (the twin is now the one line of its text) or
+    /// the first of the two deleted (the twin shifts onto its line). The
+    /// twin is never written, and the rest of the batch is dropped: in a
+    /// closed note and in the open one alike.
+    #[test]
+    fn a_twinned_rows_key_never_writes_its_twin() {
+        const TWINS_A: &str = "# A\n\n- [ ] same\n- [ ] same\n";
+        const TWINS_B: &str = "# B\n\n- [ ] lunch\n- [ ] lunch\n";
+        let pick = |app: &mut App, title: &str| {
+            let listing = &app.task_list.listing;
+            let entry = (listing.rows())
+                .find(|&row| {
+                    let record = listing.record(row).unwrap();
+                    record.line == 2 && record.path.as_path().ends_with(format!("{title}.md"))
+                })
+                .unwrap();
+            let generation = app.task_list.generation;
+            click(app, Click::Select { generation, entry });
+            assert_eq!(app.selected_row(), Some(entry));
+        };
+        let renamed = |text: &str, word: &str| {
+            text.replacen(
+                &format!("- [ ] {word}"),
+                &format!("- [ ] {word}, renamed"),
+                1,
+            )
+        };
+        let shifted = |text: &str, word: &str| text.replacen(&format!("- [ ] {word}\n"), "", 1);
+        for theirs in [renamed, shifted] {
+            let (directory, mut app) = fixture_with("advanced", TWINS_A, TWINS_B);
+            // B, closed: changed on disk behind the list's back.
+            pick(&mut app, "B");
+            let changed = theirs(TWINS_B, "lunch");
+            write_b(&directory, &changed);
+            batch(&mut app, &[space(), space()]);
+            assert_eq!(on_disk(&directory, "B"), changed);
+            assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+            assert!(!app.can_undo_task_write());
+            // A, open: changed on disk and read again into its editor before
+            // the list is built again.
+            pick(&mut app, "A");
+            let changed = theirs(TWINS_A, "same");
+            std::fs::write(directory.path().join("workspace/Work/Tasks/A.md"), &changed).unwrap();
+            let _ = app.apply_core(wren_core::ops::Op::Reconcile).unwrap();
+            assert_eq!(app.editor.text(), changed, "read again");
+            batch(&mut app, &[space(), space()]);
+            assert_eq!(app.editor.text(), changed);
+            assert_eq!(draft(&app), changed);
+            assert_eq!(notice(&app).as_deref(), Some(CHANGED));
+            assert!(!app.can_undo_task_write());
+        }
     }
 
     #[test]

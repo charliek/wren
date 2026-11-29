@@ -172,7 +172,7 @@ impl App {
         let Some(record) = self.task_list.listing.record(entry) else {
             return Task::none();
         };
-        let target = RowTarget::of(record);
+        let target = RowTarget::listed(record, &self.task_list.listing.records);
         let key = RowKey::of(record);
         let boxed = record.box_at;
         let Some(group) = group_of(&self.task_list.listing, entry).cloned() else {

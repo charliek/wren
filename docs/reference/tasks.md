@@ -484,7 +484,10 @@ stays the one place the task lives.
   first and the write is blocked.
 - **A row that is out of date** is refused. Wren looks for the task at the
   row's line, then for the one line anywhere in the note that reads the
-  same. If it finds none, or cannot tell two apart, or the file changed
+  same, unless another task of that note read the same when the list was
+  built: then the other line may be that task, so only the row's own line is
+  taken, and only while every task line of the note is as the list read it.
+  If it finds none, or cannot tell two apart, or the file changed
   while it wrote, nothing is written, the list is read again, and the
   message says "This task changed; the list was refreshed".
 
