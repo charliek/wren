@@ -32,8 +32,10 @@
 //!   reports they copy and always dropped ([`Copies`]). A click on a row
 //!   names the listing it was drawn from, and does nothing once that
 //!   listing is gone.
-//! - **The selection** survives a refresh by note, line and source line
-//!   ([`task_list::Listing::find`]), else stays at its place in the list.
+//! - **The selection** follows its task through a refresh, on its line or
+//!   to the one line it moved to ([`task_list::trace`]), never to another
+//!   task that reads the same; with its task gone, or lost among twins, it
+//!   stays at its place in the list.
 //! - **↵ opens the note** at the task as a write would find it
 //!   (`wren_core::task_write::locate`), never at a twin of its text in a
 //!   fence; with none to find, the note opens where it was and says so.
@@ -52,7 +54,8 @@
 //!   Group by are hidden, and are no Tab stops.
 //! - **Its parts:** what a layout of the view shares is apart from each
 //!   layout's own (`list.rs`: the list's body, rows, selection and keys;
-//!   `board.rs`: the board's).
+//!   `board.rs`: the board's columns, their scrolling and its keys, with
+//!   `card.rs` a card's shape and drawing).
 //!   `build.rs` builds the listing, `controls.rs` is the bar of filters
 //!   and the menus it opens, `menu.rs` the menu over the view, `keys.rs`
 //!   and `clicks.rs` read the view's input, `copies.rs` holds the app's
@@ -70,6 +73,7 @@ use crate::list_keys::Drawn;
 
 mod board;
 mod build;
+mod card;
 mod clicks;
 mod controls;
 mod copies;
@@ -82,7 +86,7 @@ mod open;
 mod test_support;
 
 #[cfg(feature = "smoke-test")]
-pub(super) use board::COLUMNS as BOARD_COLUMNS;
+pub(super) use board::MIN_COLUMN;
 pub use clicks::Click;
 #[cfg(feature = "smoke-test")]
 pub(super) use controls::empty_hint;
@@ -90,7 +94,7 @@ pub(super) use copies::{AppCopy, Copies};
 #[cfg(test)]
 pub(super) use list::box_face;
 #[cfg(feature = "smoke-test")]
-pub(super) use list::{due_cell, source_text};
+pub(super) use list::{due_cell, note_source, source_text};
 pub(super) use menu::MenuFor;
 #[cfg(test)]
 pub(super) use open::STALE_OPEN;
@@ -240,8 +244,9 @@ pub(super) struct ListState {
     /// Where the view's controls were last drawn.
     pub drawn: Drawn<Control>,
     /// The rows written since the list was last refreshed, held where they
-    /// stood.
+    /// stood, and how many holds were ever made, which numbers the next.
     pub held: Vec<task_list::Hold>,
+    pub holds: u64,
     /// The row whose description is being edited in place, and its field.
     pub describe: Option<super::task_describe::Describe>,
     /// The number of the last description field opened.
@@ -253,6 +258,8 @@ pub(super) struct ListState {
     /// filter, the grouping, R): a selected row in sight is kept in sight.
     /// A build of the index's own (a rescan) keeps the list's offset.
     pub reveal: bool,
+    /// Where the board is scrolled to, and what it was last laid out for.
+    pub board: board::BoardState,
 }
 
 impl ListState {
@@ -271,6 +278,7 @@ impl ListState {
             serials: std::cell::Cell::new(self.serials.get()),
             menus: self.menus,
             describes: self.describes,
+            holds: self.holds,
             generation: self.generation + 1,
             ..Self::default()
         };
@@ -288,5 +296,26 @@ impl ListState {
         (self.drawn.borrow().iter())
             .find(|(name, _)| *name == control)
             .map(|(_, at)| *at)
+    }
+}
+
+impl super::App {
+    /// Where `control` shows in the window. A row, a card or a part of one
+    /// is drawn inside a scroller, which lays it out as if nothing were
+    /// scrolled: it shows that far up the list, or up its column and along
+    /// the board.
+    pub(super) fn task_control_at(&self, control: Control) -> Option<Rectangle> {
+        let at = self.task_list.drawn(control)?;
+        let entry = match control {
+            Control::Source(entry) | Control::Row(entry) | Control::Cell(entry, _) => entry,
+            _ => return Some(at),
+        };
+        Some(match self.task_list.layout() {
+            Layout::List => Rectangle {
+                y: at.y - self.task_list.scroll,
+                ..at
+            },
+            Layout::Board => self.card_shown_at(entry, at),
+        })
     }
 }

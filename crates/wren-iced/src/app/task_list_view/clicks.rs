@@ -95,10 +95,17 @@ impl App {
                 self.task_list.scroll = y;
                 self.task_list.height = Some(height);
                 // An edit whose row is out of the rows built has no field.
-                if (self.task_list.describe.as_ref())
-                    .is_some_and(|describe| !self.built_rows().contains(&describe.entry))
+                if self.task_list.layout() == Layout::List
+                    && (self.task_list.describe.as_ref())
+                        .is_some_and(|describe| !self.built_rows().contains(&describe.entry))
                 {
                     self.task_list.describe = None;
+                }
+                Task::none()
+            }
+            Event::BoardScrolled { column, offset } => {
+                if self.task_list.layout() == Layout::Board {
+                    self.board_scrolled(column, offset);
                 }
                 Task::none()
             }

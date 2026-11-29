@@ -143,11 +143,6 @@ impl App {
             Some(AppCopy::Shortcut(accel))
                 if crate::app::task_describe::is_describe_key(&accel) =>
             {
-                // No field opens over a card the board does not show yet
-                // (item 12.3).
-                if self.task_list.layout() == Layout::Board {
-                    return Task::none();
-                }
                 let (task, stops) = self.describe_key();
                 if stops {
                     self.task_list.stopped = true;
@@ -164,12 +159,6 @@ impl App {
             Some(AppCopy::Shortcut(accel)) => {
                 let id = (self.preferences.keymap.action(&accel))
                     .and_then(crate::app::commands::CommandId::parse);
-                // Nor does the toggle act on one (item 12.3).
-                if self.task_list.layout() == Layout::Board
-                    && id == Some(crate::app::commands::CommandId::ToggleTask)
-                {
-                    return Task::none();
-                }
                 if let Some(task) = id.and_then(|id| self.task_view_shortcut(id)) {
                     return task;
                 }

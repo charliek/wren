@@ -44,6 +44,7 @@ use wren_markdown::task::{self, Change};
 use wren_markdown::Pos;
 
 use super::commands::{Disposition, Gateway};
+use super::task_list::Place;
 use super::{App, Message};
 
 /// How many writes can be undone.
@@ -227,8 +228,9 @@ pub(super) enum Seen {
 /// write in progress has heard from the Session.
 #[derive(Debug, Default)]
 pub(super) struct Writes {
-    /// Each write's inverse, with the words that say what it did.
-    undo: Vec<(Inverse, String)>,
+    /// Each write's inverse, with the words that say what it did, and
+    /// for a write from the task view, where its hold stood.
+    undo: Vec<(Inverse, String, Option<Stood>)>,
     pub(super) seen: Option<Seen>,
     /// How many inverses were ever recorded, which names the newest.
     recorded: u64,
@@ -242,25 +244,48 @@ pub(super) struct WriteMark {
     depth: usize,
 }
 
+/// Where the task of a write from the view stood before it: the places
+/// undoing the write puts its hold back at (`task_list::stands`), so a
+/// card whose move is undone stands where the move took it from. Only the
+/// hold the write left, by its number: one let go since, and the task
+/// held anew, is another, and is left where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Stood {
+    pub hold: u64,
+    pub places: Vec<Place>,
+}
+
 impl Writes {
     fn record(&mut self, inverse: Inverse, what: &str) {
         if self.undo.len() == MAX_UNDO {
             self.undo.remove(0);
         }
-        self.undo.push((inverse, what.to_owned()));
+        self.undo.push((inverse, what.to_owned(), None));
         self.recorded += 1;
     }
 
     /// Say what the newest write did, as its message says it.
     pub(super) fn name_newest(&mut self, what: String) {
-        if let Some((_, words)) = self.undo.last_mut() {
+        if let Some((_, words, _)) = self.undo.last_mut() {
             *words = what;
         }
     }
 
     /// What the write next to undo did.
     pub(super) fn newest(&self) -> Option<&str> {
-        self.undo.last().map(|(_, what)| what.as_str())
+        self.undo.last().map(|(_, what, _)| what.as_str())
+    }
+
+    /// Say where the view's hold of the newest write's task stood.
+    pub(super) fn stand_newest(&mut self, stood: Stood) {
+        if let Some((.., place)) = self.undo.last_mut() {
+            *place = Some(stood);
+        }
+    }
+
+    /// Where the view's hold stood for the write next to undo.
+    pub(super) fn stood_newest(&self) -> Option<&Stood> {
+        self.undo.last().and_then(|(.., stood)| stood.as_ref())
     }
 
     /// The mark of the write next to undo, if there is one. A write
@@ -384,7 +409,7 @@ impl App {
             .task_writes
             .undo
             .last()
-            .map(|(inverse, _)| inverse.clone())
+            .map(|(inverse, ..)| inverse.clone())
         else {
             // Not worth a banner: the key was pressed once too often.
             let refusal = Refusal::blocked("Nothing to undo");
@@ -978,7 +1003,7 @@ mod harness {
                     .task_writes
                     .undo
                     .last()
-                    .map(|(inverse, _)| match inverse {
+                    .map(|(inverse, ..)| match inverse {
                         Inverse::Line { target, .. } => target.note,
                         Inverse::Switch { note, .. } => *note,
                     });

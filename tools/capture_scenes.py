@@ -35,8 +35,10 @@ sam.lee`) on the advanced engine with `tasks = on` and the same pinned day,
 and shoots the view of the workspace's tasks: all of them, narrowed by a
 status chip, grouped by due date and by owner, an empty list with its hint,
 and the scope menu open; then the List | Board switch (item 12.1) with the
-keyboard on it, and the board's four columns, empty until item 12.2; then a
-row's writes (item 10.4): its status,
+keyboard on it, and the board (item 12.2): its four columns of cards with
+one selected, a card's description edited in place and its status menu,
+the board filtered by owner with columns empty, and in a pane too narrow
+for it at its left and scrolled sideways; then a row's writes (item 10.4): its status,
 priority and task menus, the calendar and the form over it, the message
 with Undo after a write, and a row held in place under the Open chip after
 it was marked done, and a row's description edited in place (item 10.5),
@@ -537,14 +539,28 @@ def task_list_scenes(client, shot_here) -> None:
 def task_layout_scenes(client, shot_here) -> None:
     """The List | Board switch in the view's header (discovery/tasks-build.md
     item 12.1): the list with the keyboard on the switch (Tab from the scope
-    chip), then the board it flips to, its four columns empty until item
-    12.2 fills them. The list is put back, so `.wren/tasks.toml` ends with
-    no view."""
+    chip). Then the board it flips to (item 12.2). With the browser columns
+    collapsed, so the pane holds all four columns: each with its count, the
+    selected card ringed, an overdue card and the finished ones struck
+    through with their dates; a card's description edited in place, and its
+    status menu; and the board filtered by owner, with three columns empty.
+    With the columns back the pane is narrower than four columns of the
+    least width: the board at its left, then scrolled sideways to its last
+    column by selecting a card there. The list is put back, so
+    `.wren/tasks.toml` ends with no view."""
     def view(**params):
         return client.call("tasks.view", {**params, "list": True})["list"]
 
     def press(key: str) -> dict:
         return view(key={"key": key, "mods": []})
+
+    def card(state: dict, description: str) -> dict:
+        return next(card for column in state["board"]["columns"] for card in column["cards"]
+                    if card["description"] == description)
+
+    def fits() -> bool:
+        board = view()["board"]
+        return board["room"] >= board["width"]
 
     assert view()["layout"] == "list"
     press("tab")
@@ -553,9 +569,44 @@ def task_layout_scenes(client, shot_here) -> None:
     press("escape")
     state = press("b")
     assert state["layout"] == "board" and state["focus"] == "list", state
-    assert [column["label"] for column in state["board"]["columns"]] == [
-        "Open", "Doing", "Done", "Cancelled"]
-    shot_here("task-board-empty")
+    columns = state["board"]["columns"]
+    assert [(column["label"], column["count"]) for column in columns] == [
+        ("Open", 7), ("Doing", 1), ("Done", 3), ("Cancelled", 1)], columns
+    assert [column["note"] for column in columns] == [None, None, "14 days", "14 days"]
+    client.call("command.run", {"id": "view.collapse_columns"})
+    wait_for(fits, timeout=5, description="the pane wide enough for the four columns")
+    # The overdue card, selected.
+    state = view(click={"row": card(state, "Draft the Q1 plan")["row"]})
+    assert card(state, "Draft the Q1 plan")["selected"]
+    shot_here("task-board")
+    state = press("f2")
+    assert state["describe"]["text"] == "Draft the Q1 plan", state["describe"]
+    shot_here("task-board-describe")
+    press("escape")
+    state = press("s")
+    assert state["menu"] and state["menu"]["for"] == "row_status", state["menu"]
+    shot_here("task-board-status-menu")
+    press("escape")
+    # Priya's two open cards: Doing, Done and Cancelled stand empty.
+    assert view(click={"control": "owner"})["menu"]["for"] == "owner"
+    state = view(click={"menu": "@priya"})
+    assert [column["count"] for column in state["board"]["columns"]] == [2, 0, 0, 0], state
+    shot_here("task-board-owner")
+    view(click={"control": "owner"})
+    state = view(click={"menu": "Anyone"})
+    assert state["shown"] == 12
+    client.call("command.run", {"id": "view.collapse_columns"})
+    wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
+    state = view()
+    board = state["board"]
+    assert board["column"] == board["min_column"] and board["x"] == 0, board
+    shot_here("task-board-narrow")
+    # A card of the last column selected brings its column into sight.
+    state = view(click={"row": card(state, "Cancel the vendor call")["row"]})
+    assert state["board"]["x"] == board["width"] - board["room"], state["board"]
+    wait_for(lambda: card(view(), "Cancel the vendor call")["bounds"] is not None,
+             timeout=5, description="the last column drawn")
+    shot_here("task-board-narrow-scrolled")
     assert press("b")["layout"] == "list"
 
 

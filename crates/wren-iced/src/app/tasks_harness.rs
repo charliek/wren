@@ -63,10 +63,22 @@
 //! (`bounds`, `cells`).
 //!
 //! The layout (item 12.1): the list's `layout` is `"list"` or `"board"`,
-//! and `board` the board's columns (`null` on the list). `{"click":
+//! and `board` the board (`null` on the list). `{"click":
 //! {"layout": "list" | "board"}}` clicks that segment of the List | Board
 //! switch, and `{"click": {"control": "layout"}}` presses the switch as
 //! Enter on it does, flipping it.
+//!
+//! The board (item 12.2): `board` holds its `columns`, each with its
+//! `status`, `label`, `note` (what its head says after its name: `"14
+//! days"` while Hide done hides its older work), `count`, `scroll` and
+//! `cards`, each card with its `row` (its place among `rows`, which are
+//! the cards column by column, so a row's requests reach a card), `path`,
+//! `line`, `description`, `selected`, `held`, `built` (whether it is one
+//! of the cards drawn) and `bounds`; and the board's `x` (how far it is
+//! scrolled sideways), `room` (the pane's width), `width` (all four
+//! columns), `column` (one column's width) and `min_column`.
+//! `{"scroll": {"x": f}}` scrolls the board sideways and `{"scroll":
+//! {"column": n, "y": f}}` the nth column, as far as each goes.
 //!
 //! A description edited in place (item 10.5): `{"key": {"key": "f2"}}` on
 //! the selected row, or `{"click": {"describe": n}}`, a double-click on the
@@ -115,8 +127,13 @@ impl App {
                 let open = request.params.get("open");
                 let click = request.params.get("click");
                 let typed = request.params.get("type");
+                let scroll = request.params.get("scroll");
                 let list = request.params.get("list").and_then(Value::as_bool) == Some(true);
-                if (press.is_some() || open.is_some() || click.is_some() || typed.is_some())
+                if (press.is_some()
+                    || open.is_some()
+                    || click.is_some()
+                    || typed.is_some()
+                    || scroll.is_some())
                     && !self.preferences.tasks
                 {
                     return Err("Tasks are off".into());
@@ -158,6 +175,31 @@ impl App {
                 }
                 if let Some(click) = click {
                     let task = self.task_view_click(click)?;
+                    let task = synced(self, task);
+                    request.respond(Ok(answer(self)));
+                    return Ok(task);
+                }
+                if let Some(scroll) = scroll {
+                    if self.task_view().is_none()
+                        || self.task_list.layout() != wren_core::tasks_file::Layout::Board
+                    {
+                        return Err("The board is not showing".into());
+                    }
+                    let number = |name: &str| scroll.get(name).and_then(Value::as_f64);
+                    let column = match scroll.get("column") {
+                        None => None,
+                        Some(column) => Some(
+                            (column.as_u64())
+                                .and_then(|column| usize::try_from(column).ok())
+                                .filter(|column| *column < 4)
+                                .ok_or("scroll's column must be 0, 1, 2 or 3")?,
+                        ),
+                    };
+                    let task = match (number("x"), column, number("y")) {
+                        (Some(x), None, None) => self.scroll_board(None, x as f32),
+                        (None, Some(column), Some(y)) => self.scroll_board(Some(column), y as f32),
+                        _ => return Err("scroll needs x, or column (0 to 3) and y".into()),
+                    };
                     let task = synced(self, task);
                     request.respond(Ok(answer(self)));
                     return Ok(task);
@@ -949,7 +991,7 @@ impl App {
     /// The task view's list, its filters, its menu and where its controls
     /// were drawn.
     fn task_list_snapshot(&self) -> Value {
-        use super::task_list_view::{due_cell, source_text, Cell, Control};
+        use super::task_list_view::{due_cell, note_source, source_text, Cell, Control};
         let Some(scope) = self.task_view() else {
             return Value::Null;
         };
@@ -959,6 +1001,7 @@ impl App {
         let today = self.today();
         let rectangle = |at: iced::Rectangle| json!({"x": at.x, "y": at.y, "width": at.width, "height": at.height});
         let by_note = filters.group_by == wren_core::tasks_file::GroupBy::Note;
+        let on_board = filters.layout == wren_core::tasks_file::Layout::Board;
         let rows: Vec<Value> = listing
             .rows()
             .map(|entry| {
@@ -989,15 +1032,21 @@ impl App {
                     "priority": record.priority.map(|level| level.name()),
                     "due": due.as_ref().map(|cell| cell.text.clone()),
                     "due_look": due.as_ref().map(|cell| cell.look),
-                    "source": source_text(record, &title, by_note),
+                    // A card names its note; a row, what its grouping
+                    // leaves unsaid.
+                    "source": if on_board {
+                        note_source(record, &title)
+                    } else {
+                        source_text(record, &title, by_note)
+                    },
                     "selected": list.selected.as_ref().is_some_and(|selected| selected.entry == entry),
-                    "source_bounds": list.drawn(Control::Source(entry)).map(rectangle),
-                    "bounds": list.drawn(Control::Row(entry)).map(rectangle),
+                    "source_bounds": self.task_control_at(Control::Source(entry)).map(rectangle),
+                    "bounds": self.task_control_at(Control::Row(entry)).map(rectangle),
                     "cells": {
-                        "box": list.drawn(Control::Cell(entry, Cell::Box)).map(rectangle),
-                        "priority": list.drawn(Control::Cell(entry, Cell::Priority)).map(rectangle),
-                        "due": list.drawn(Control::Cell(entry, Cell::Due)).map(rectangle),
-                        "description": list.drawn(Control::Cell(entry, Cell::Description)).map(rectangle),
+                        "box": self.task_control_at(Control::Cell(entry, Cell::Box)).map(rectangle),
+                        "priority": self.task_control_at(Control::Cell(entry, Cell::Priority)).map(rectangle),
+                        "due": self.task_control_at(Control::Cell(entry, Cell::Due)).map(rectangle),
+                        "description": self.task_control_at(Control::Cell(entry, Cell::Description)).map(rectangle),
                     },
                     "held": list.held.iter().any(|hold| hold.holds(record)),
                 })
@@ -1052,14 +1101,59 @@ impl App {
         }
         let (counts, left_out) = self.task_list_counts(scope);
         let board = filters.layout == wren_core::tasks_file::Layout::Board;
+        let board = board.then(|| {
+            let frame = self.board_frame();
+            let (scrolls, x) = self.board_offsets();
+            let built = self.built_card_entries();
+            let columns: Vec<Value> = super::task_list::COLUMNS
+                .iter()
+                .enumerate()
+                .map(|(column, status)| {
+                    let cards: Vec<Value> = (listing.groups.get(column))
+                        .map_or(&[][..], |group| &group.rows[..])
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &row)| {
+                            let entry = listing.entry_at(column, index)?;
+                            let record = &listing.records[row];
+                            Some(json!({
+                                // Each column before it has a head among
+                                // the entries, and so has its own.
+                                "row": entry - column - 1,
+                                "path": record.path.as_path().to_string_lossy(),
+                                "line": record.line,
+                                "description": super::task_list::plain(record),
+                                "selected": (list.selected.as_ref())
+                                    .is_some_and(|selected| selected.entry == entry),
+                                "held": list.held.iter().any(|hold| hold.holds(record)),
+                                "built": built.contains(&entry),
+                                "bounds": self.task_control_at(Control::Row(entry)).map(rectangle),
+                            }))
+                        })
+                        .collect();
+                    json!({
+                        "status": status.name(),
+                        "label": super::task_list::column_name(*status),
+                        "note": (filters.hide_old && status.is_finished())
+                            .then(|| format!("{} days", super::task_list::OLD_DAYS)),
+                        "count": cards.len(),
+                        "scroll": scrolls[column],
+                        "cards": cards,
+                    })
+                })
+                .collect();
+            json!({
+                "columns": columns,
+                "x": x,
+                "room": frame.room,
+                "width": frame.wide,
+                "column": frame.column,
+                "min_column": super::task_list_view::MIN_COLUMN,
+            })
+        });
         json!({
-            "layout": if board { "board" } else { "list" },
-            "board": board.then(|| json!({
-                "columns": super::task_list_view::BOARD_COLUMNS
-                    .iter()
-                    .map(|(status, label)| json!({"status": status.name(), "label": label}))
-                    .collect::<Vec<_>>(),
-            })),
+            "layout": if board.is_some() { "board" } else { "list" },
+            "board": board,
             "filters": {
                 "statuses": filters.statuses.iter().map(|status| status.name()).collect::<Vec<_>>(),
                 "owner": owner,
@@ -1100,7 +1194,7 @@ impl App {
                     "text": describe.text,
                     "composing": describe.composing,
                     "bounds": entry
-                        .and_then(|entry| list.drawn(Control::Cell(entry, Cell::Description)))
+                        .and_then(|entry| self.task_control_at(Control::Cell(entry, Cell::Description)))
                         .map(rectangle),
                 })
             }),

@@ -54,7 +54,7 @@ use wren_markdown::task::{Change, Priority};
 
 use super::commands::CommandId;
 use super::notice::{Notice, Part, Undo};
-use super::task_list::{Entry, Hold, Place, RowKey};
+use super::task_list::{Hold, Place, RowKey};
 use super::task_list_view::{Cell, Control, MenuFor};
 use super::task_menus::{self, Follow, MenuKind, TaskRow};
 use super::task_target::{Refusal, RowChange, RowTarget, RowWrite, TaskWrite, Undone};
@@ -178,7 +178,7 @@ impl App {
     /// Where a row's cell was last drawn, else the row, else the middle of
     /// the window.
     fn cell_anchor(&self, entry: Option<usize>, cell: Cell) -> Rectangle {
-        let drawn = |control: Control| self.task_list.drawn(control);
+        let drawn = |control: Control| self.task_control_at(control);
         entry
             .and_then(|entry| {
                 drawn(Control::Cell(entry, cell)).or_else(|| drawn(Control::Row(entry)))
@@ -278,10 +278,31 @@ impl App {
     ) -> TaskWrite<RowWrite> {
         let listed = self.listed_line(target);
         let places = self.hold_places(target, listed);
+        // Where undoing this write puts the task back.
+        let before = listed.map(|line| {
+            super::task_list::stands(
+                &self.task_list.held,
+                target.note,
+                (line, &target.expect),
+                &places,
+            )
+        });
         let written = self.write_task_row(target, &RowChange::Change(change));
         match &written.result {
             Ok(write) if write.changed => {
                 self.hold_row(places, target, listed, write);
+                let hold = (self.task_list.held.iter()).find(|hold| {
+                    hold.note == target.note
+                        && hold.line == write.line
+                        && hold.source == write.after
+                });
+                if let (Some(hold), Some(places)) = (hold, before) {
+                    let stood = super::task_target::Stood {
+                        hold: hold.id,
+                        places,
+                    };
+                    self.task_writes.stand_newest(stood);
+                }
                 let label = what.label(&write.after, boxed);
                 let words = format!(
                     "{label} \u{b7} wrote line {} of {}",
@@ -337,6 +358,7 @@ impl App {
             .newest()
             .unwrap_or("Task changed")
             .to_owned();
+        let stood = self.task_writes.stood_newest().cloned();
         let undone = self.undo_task_write();
         match &undone.result {
             Ok(done) => {
@@ -369,6 +391,12 @@ impl App {
                     if let Some(hold) = at.map(|at| &mut held[at]) {
                         hold.line = write.line;
                         hold.source.clone_from(&write.after);
+                        // Where the write undone found it, while its hold
+                        // is the one that write left: a card goes back to
+                        // the place its move took it from.
+                        if let Some(stood) = stood.filter(|stood| stood.hold == hold.id) {
+                            hold.places = stood.places;
+                        }
                     }
                     self.rekey_selection(
                         write.note,
@@ -420,27 +448,9 @@ impl App {
     /// stands in the list as shown: what holds them there once it is
     /// written.
     fn hold_places(&self, target: &RowTarget, line: Option<usize>) -> Vec<Place> {
-        let listing = &self.task_list.listing;
-        let Some(line) = line else {
-            return Vec::new();
-        };
-        (listing.rows())
-            .filter_map(|entry| {
-                let Entry::Row { group, record } = listing.entries[entry] else {
-                    return None;
-                };
-                let found = &listing.records[record];
-                if found.note != target.note || found.line != line {
-                    return None;
-                }
-                let group = &listing.groups[group];
-                Some(Place {
-                    group: group.key.clone(),
-                    label: (group.label.clone(), group.detail.clone()),
-                    index: group.rows.iter().position(|&row| row == record)?,
-                })
-            })
-            .collect()
+        line.map_or_else(Vec::new, |line| {
+            self.task_list.listing.places(target.note, line)
+        })
     }
 
     /// Hold the task `target`, shown on `listed` and written as `write`:
@@ -456,23 +466,14 @@ impl App {
         let Some(line) = listed else {
             return;
         };
-        let held = &mut self.task_list.held;
-        let kept = held.iter_mut().find(|hold| {
-            hold.note == target.note && hold.line == line && hold.source == target.expect
-        });
-        match kept {
-            Some(hold) => {
-                hold.line = write.line;
-                hold.source.clone_from(&write.after);
-            }
-            None if !places.is_empty() => held.push(Hold {
-                note: target.note,
-                line: write.line,
-                source: write.after.clone(),
-                places,
-            }),
-            None => {}
-        }
+        super::task_list::hold_written(
+            &mut self.task_list.held,
+            &mut self.task_list.holds,
+            target.note,
+            (line, &target.expect),
+            places,
+            (write.line, &write.after),
+        );
         self.rekey_selection(
             target.note,
             (line, &target.expect),
@@ -2130,7 +2131,7 @@ Lunch is sorted.
         let groups: Vec<GroupKey> = (listing.rows())
             .filter_map(|row| {
                 let record = listing.record(row).unwrap();
-                let Entry::Row { group, .. } = listing.entries[row] else {
+                let super::super::task_list::Entry::Row { group, .. } = listing.entries[row] else {
                     return None;
                 };
                 record

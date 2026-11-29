@@ -54,6 +54,7 @@
 use iced::{Element, Fill, Task};
 use wren_core::keybind::{Accel, Mods};
 use wren_core::tasks::TaskRecord;
+use wren_core::tasks_file::Layout;
 use wren_markdown::task::Change;
 
 use super::commands::CommandId;
@@ -100,10 +101,11 @@ pub(super) struct Describe {
 
 impl Describe {
     /// The entry of the occurrence being edited in `listing`, rebuilt: the
-    /// same task (its note and its source line, nearest the line it was
-    /// on) under the same group; `None` once it is gone from there.
+    /// same task (its note, its line and its source line, as
+    /// [`App::follow_describe`] traced it) under the same group; `None`
+    /// once it is gone from there.
     pub(super) fn find_in(&self, listing: &Listing) -> Option<usize> {
-        let entry = listing.find(&self.key, Some(&self.group))?;
+        let entry = listing.locate(&self.key, Some(&self.group))?;
         (group_of(listing, entry) == Some(&self.group)).then_some(entry)
     }
 }
@@ -119,6 +121,32 @@ fn group_of(listing: &Listing, entry: usize) -> Option<&GroupKey> {
 /// Whether `accel` is the key that edits a description: F2 alone.
 pub(super) fn is_describe_key(accel: &Accel) -> bool {
     accel.key == "f2" && accel.mods == Mods::default()
+}
+
+/// Give the field the keyboard when it has not got it, and leave it alone
+/// when it has (its caret stays where it is): after the view is built
+/// again, the row or card being edited may stand where other widgets were,
+/// and its field be one that never had the keyboard.
+pub(super) fn refocus() -> Task<Message> {
+    use iced::advanced::widget::operation::{Focusable, Operation};
+    struct Refocus;
+    impl<T> Operation<T> for Refocus {
+        fn focusable(
+            &mut self,
+            id: Option<&iced::advanced::widget::Id>,
+            _bounds: iced::Rectangle,
+            state: &mut dyn Focusable,
+        ) {
+            if id == Some(&iced::advanced::widget::Id::new(FIELD)) && !state.is_focused() {
+                state.focus();
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+    }
+    iced::advanced::widget::operate(Refocus)
 }
 
 impl App {
@@ -185,43 +213,40 @@ impl App {
     /// task of its own, as for a held row), and the write goes there too:
     /// the field never shows on one line and writes another. Two such
     /// lines cannot be told apart, and close the field.
-    pub(super) fn follow_describe(&mut self, previous: &[TaskRecord], scroll: f32) {
+    pub(super) fn follow_describe(&mut self, previous: &[TaskRecord]) {
         let list = &mut self.task_list;
         let Some(describe) = &mut list.describe else {
             return;
         };
-        let key = &describe.key;
-        let twin = |record: &TaskRecord| record.note == key.note && record.source == key.source;
-        let same: Vec<usize> = (list.listing.records.iter())
-            .filter(|record| twin(record))
-            .map(|record| record.line)
-            .collect();
-        if !same.contains(&key.line) {
-            let others = (previous.iter())
-                .filter(|record| twin(record) && record.line != key.line)
-                .count();
-            match same.as_slice() {
-                &[line] if others == 0 => {
-                    describe.key.line = line;
-                    describe.target.line = line;
-                }
-                _ => {
-                    list.describe = None;
-                    return;
-                }
+        match super::task_list::trace(&describe.key, previous, &list.listing.records) {
+            Some(line) => {
+                describe.key.line = line;
+                describe.target.line = line;
+            }
+            None => {
+                list.describe = None;
+                return;
             }
         }
         match describe.find_in(&list.listing) {
             Some(entry) => describe.entry = entry,
             None => list.describe = None,
         }
-        // Moved out of the rows built at `scroll`, where the list stays, it
-        // has no field to type in, and the list's keys wait while one is
-        // open: the edit ends.
-        let built = self.built_rows_at(scroll);
-        if (self.task_list.describe.as_ref())
-            .is_some_and(|describe| !built.contains(&describe.entry))
-        {
+    }
+
+    /// End the edit, writing nothing, when its row or card is not one of
+    /// those built once the view has settled where it shows: it has no
+    /// field to type in, and the view's keys wait while one is open.
+    /// `scroll` is where the list stays; a card's is asked of its column.
+    pub(super) fn end_unbuilt_describe(&mut self, scroll: f32) {
+        let Some(entry) = (self.task_list.describe.as_ref()).map(|describe| describe.entry) else {
+            return;
+        };
+        let built = match self.task_list.layout() {
+            Layout::List => self.built_rows_at(scroll).contains(&entry),
+            Layout::Board => self.card_built(entry),
+        };
+        if !built {
             self.task_list.describe = None;
         }
     }
@@ -324,8 +349,14 @@ impl App {
         Task::batch([written.gateway.task, self.task_view_focus()])
     }
 
-    /// The field over the row `describe` edits, in the batch `serial`.
-    pub(super) fn describe_field(&self, describe: &Describe, serial: u64) -> Element<'_, Message> {
+    /// The field over the row `describe` edits, in the batch `serial`,
+    /// with `padding` round its text: a card has less room than a row.
+    pub(super) fn describe_field(
+        &self,
+        describe: &Describe,
+        serial: u64,
+        padding: [u16; 2],
+    ) -> Element<'_, Message> {
         let definition = self.definition;
         let instance = describe.instance;
         line_field(
@@ -336,7 +367,7 @@ impl App {
                     .id(FIELD)
                     .font(fonts::UI)
                     .size(13.5)
-                    .padding([1, 4])
+                    .padding(padding)
                     .width(Fill)
                     .style(move |_, status| chrome::input(definition, status, true))
             },

@@ -570,6 +570,9 @@ pub enum Event {
     Key(crate::list_keys::ListKey),
     /// The list scrolled to `y`, and is `height` tall.
     Scrolled { y: f32, height: f32 },
+    /// A column of the board scrolled to `offset`, or with no column, the
+    /// board sideways.
+    BoardScrolled { column: Option<usize>, offset: f32 },
     /// A click in the view or its menu, in the batch of the view whose
     /// serial it carries (`task_list_view::ListState`).
     Click {
