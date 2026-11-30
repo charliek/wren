@@ -854,13 +854,16 @@ def test_the_board_scrolls_under_a_card_dragged_to_its_side(
         assert reach > 0 and board["x"] == 0, board
         middle = pane["y"] + pane["height"] / 2
         drag(app, press={"row": card(listing, "Order badges")["row"]})
-        # Held near the right side, the board scrolls a step for each tick.
+        # Held near the right side, the board scrolls sideways. The app's
+        # own 25 ms tick scrolls it too, by the time it measures, so a slow
+        # frame may have stepped it before the harness's tick: only that it
+        # moves is asserted here (the step itself is `edge_step`'s, pinned
+        # by `card_drag`'s Rust tests).
         right = {"x": pane["x"] + pane["width"] - 20, "y": middle}
         listing = drag(app, move=right)
-        assert listing["board"]["x"] == 0
         listing = drag(app, tick=25)
         step = listing["board"]["x"]
-        assert 0 < step <= 22.5, listing["board"]
+        assert 0 < step <= reach, listing["board"]
         for _ in range(60):
             listing = drag(app, tick=25)
         assert listing["board"]["x"] == reach, listing["board"]
