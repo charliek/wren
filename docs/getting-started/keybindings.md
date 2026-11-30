@@ -70,6 +70,7 @@ focus mode.
 | Rename note | ⌘R | Mod+R | `note.rename` |
 | Show tasks (with `tasks = on`) | ⇧⌘T | Mod+Shift+T | `tasks.show` |
 | Toggle task counts (with `tasks = on`) | ⇧⌘H | Mod+Shift+H | `view.toggle_task_counts` |
+| Toggle task board (with `tasks = on`, in the task view) | none | none | `tasks.toggle_board` |
 | Toggle focus mode | ⌘Y | Mod+Y | `view.focus` |
 | Toggle collapsed columns | ⇧⌘Y | Mod+Shift+Y | `view.collapse_columns` |
 | Increase text size | ⌘+ or ⌘= | Mod++ or Mod+= | `font.increase` |
@@ -341,11 +342,12 @@ note, or the empty pane.
 | `+` `=`, `-` `_` | raises or lowers the priority one level |
 | `e` | the [task form](#the-task-form) for the row |
 | F2 | renames the row's description in a one-line field; ↵ writes it, Esc cancels. This is the view's own key, whatever the keymap gives F2 elsewhere |
-| `r` | refreshes: rows written move to where they now belong |
+| `r` | refreshes: rows and cards written move to where they now belong |
+| `b` | while the list or the board has the keyboard, switches between the list and the [board](../reference/tasks.md#the-board) |
 | ⌘Z / Mod+Z | undoes the last task write and says what it undid; this is `edit.undo`'s key, so it follows a rebinding |
-| Tab, ⇧Tab | the next or previous control (the scope chip, the status chips, the pickers and Hide done), and the list between them |
+| Tab, ⇧Tab | the next or previous control (the scope chip, the List \| Board switch, the status chips, the pickers and Hide done), and the list between them. On the board the status chips, Show all and Group by are not drawn and are skipped |
 | ← → | between the controls, while one has the keyboard |
-| ↵, Space | on a control, presses a chip or Hide done, or opens a picker's menu; ↓ opens a picker's menu |
+| ↵, Space | on a control, presses a chip, Hide done or the List \| Board switch (which flips it), or opens a picker's menu; ↓ opens a picker's menu |
 | Esc | closes the menu, calendar or form over the list; on a control, gives the keyboard back to the list. It does not leave the view |
 
 The row menus take the keys of [Task menus](#task-menus), and the row's task
@@ -356,6 +358,23 @@ so keys typed in the same instant are dropped, as are those after an app
 shortcut that takes the keyboard (the palette, a dialog) or a refused write.
 Held keys do not repeat, except the arrows. While the description field
 is open, the view's toggle and undo keys do nothing.
+
+**Toggle task board** (`tasks.toggle_board`, in the palette and, on macOS,
+the View menu) does what `b` does and has no default key.
+
+#### The board
+
+On the [board](../reference/tasks.md#the-board) the view's keys above act on
+the selected card while the board has the keyboard, and these move about it:
+
+| Key | Does |
+|---|---|
+| ← → | the nearest card, by where it shows, in the next column that has cards |
+| ↑ ↓ or `k` `j` | the card above or below in the same column; PgUp, PgDn, Home and End go further |
+| ⇧← ⇧→ | moves the selected card (one must be selected) to the column at the left or the right (Open, Doing, Done, Cancelled), written as the status menu writes it, with a message and Undo. Past the first or last column nothing happens. A held key moves once |
+
+`b`, ⇧← and ⇧→ are plain keys, not Mod shortcuts, so they are the same on
+macOS and Linux. Esc puts down a card being dragged.
 
 **Toggle task counts** (⇧⌘H / Mod+Shift+H, `view.toggle_task_counts`)
 hides or shows the header counts, saves `task-counts` to `config.conf` (or,
@@ -645,8 +664,8 @@ task.priority.lower  task.set_due  task.clear_due  task.edit
 
 The app's own task commands, also only with `tasks = on`, are `tasks.show`
 (⇧⌘T / Mod+Shift+T), `note.hide_tasks`, `group.hide_tasks` and
-`view.toggle_task_counts` (⇧⌘H / Mod+Shift+H); the hides have no default
-key. See
+`view.toggle_task_counts` (⇧⌘H / Mod+Shift+H) and `tasks.toggle_board`; the
+hides and the board toggle have no default key. See
 [The task summary view](#the-task-summary-view).
 
 `task.set_status` and `task.set_priority` open the status and priority

@@ -34,7 +34,13 @@ Color Emoji.
 sam.lee`) on the advanced engine with `tasks = on` and the same pinned day,
 and shoots the view of the workspace's tasks: all of them, narrowed by a
 status chip, grouped by due date and by owner, an empty list with its hint,
-and the scope menu open; then a row's writes (item 10.4): its status,
+and the scope menu open; then the List | Board switch (item 12.1) with the
+keyboard on it, and the board (item 12.2): its four columns of cards with
+one selected, a card's description edited in place and its status menu,
+the message after ⇧→ moved a card (item 12.3), the board filtered by
+owner with columns empty, a card dragged over another column and the
+message after its drop (item 12.4), and the board in a pane too narrow
+for it at its left and scrolled sideways; then a row's writes (item 10.4): its status,
 priority and task menus, the calendar and the form over it, the message
 with Undo after a write, and a row held in place under the Open chip after
 it was marked done, and a row's description edited in place (item 10.5),
@@ -530,6 +536,144 @@ def task_list_scenes(client, shot_here) -> None:
     assert view()["list"]["menu"] is None
     assert view()["list"]["filters"] == {"statuses": [], "owner": "anyone", "group": "note",
                                           "hide_old": True, "due": None, "priority": None}
+
+
+def task_layout_scenes(client, shot_here) -> None:
+    """The List | Board switch in the view's header (discovery/tasks-build.md
+    item 12.1): the list with the keyboard on the switch (Tab from the scope
+    chip). Then the board it flips to (item 12.2). With the browser columns
+    collapsed, so the pane holds all four columns: each with its count, the
+    selected card ringed, an overdue card and the finished ones struck
+    through with their dates; a card's description edited in place, and its
+    status menu; the board filtered by owner, with three columns empty;
+    and a card dragged from Open over Doing, then dropped there (item
+    12.4), which is undone. With the columns back the pane is narrower than four columns of the
+    least width: the board at its left, then scrolled sideways to its last
+    column by selecting a card there. Between them, the message after ⇧→
+    moved a card (item 12.3), undone after its scene. The list is put back, so
+    `.wren/tasks.toml` ends with no view."""
+    def view(**params):
+        return client.call("tasks.view", {**params, "list": True})["list"]
+
+    def press(key: str) -> dict:
+        return view(key={"key": key, "mods": []})
+
+    def card(state: dict, description: str) -> dict:
+        return next(card for column in state["board"]["columns"] for card in column["cards"]
+                    if card["description"] == description)
+
+    def fits() -> bool:
+        board = view()["board"]
+        return board["room"] >= board["width"]
+
+    assert view()["layout"] == "list"
+    press("tab")
+    assert press("tab")["focus"] == "layout"
+    shot_here("task-layout-switch")
+    press("escape")
+    state = press("b")
+    assert state["layout"] == "board" and state["focus"] == "list", state
+    columns = state["board"]["columns"]
+    assert [(column["label"], column["count"]) for column in columns] == [
+        ("Open", 7), ("Doing", 1), ("Done", 3), ("Cancelled", 1)], columns
+    assert [column["note"] for column in columns] == [None, None, "14 days", "14 days"]
+    client.call("command.run", {"id": "view.collapse_columns"})
+    # macOS's default window (1024x640), which the harness cannot resize,
+    # leaves the pane narrower than four columns even with the browser
+    # collapsed: the board then scrolls sideways, and is shot as it shows.
+    try:
+        wait_for(fits, timeout=5, description="the pane wide enough for the four columns")
+    except TimeoutError:
+        print("note: the pane is narrower than four columns; the board scrolls sideways",
+              file=sys.stderr)
+    # The overdue card, selected.
+    state = view(click={"row": card(state, "Draft the Q1 plan")["row"]})
+    assert card(state, "Draft the Q1 plan")["selected"]
+    shot_here("task-board")
+    state = press("f2")
+    assert state["describe"]["text"] == "Draft the Q1 plan", state["describe"]
+    shot_here("task-board-describe")
+    press("escape")
+    state = press("s")
+    assert state["menu"] and state["menu"]["for"] == "row_status", state["menu"]
+    shot_here("task-board-status-menu")
+    press("escape")
+    # ⇧→ moves the card to Doing (item 12.3): the message after a move,
+    # with Undo. Undone and dismissed, the board is as it was.
+    state = view(key={"key": "right", "mods": ["shift"]})
+    doing = [card["description"] for card in state["board"]["columns"][1]["cards"]]
+    assert "Draft the Q1 plan" in doing and card(state, "Draft the Q1 plan")["selected"], doing
+    notice = client.call("tasks.entry")["notice"]
+    assert notice["text"].startswith("Moved to Doing · wrote line 3 of ") and notice["undo"], notice
+    shot_here("task-board-moved")
+    client.call("tasks.entry", {"undo": True})
+    assert client.call("tasks.entry")["notice"]["text"].startswith("Undone: Moved to Doing")
+    client.call("tasks.entry", {"dismiss": True})
+    assert client.call("tasks.entry")["notice"] is None
+    assert card(view(), "Draft the Q1 plan")["selected"]
+    # Priya's two open cards: Doing, Done and Cancelled stand empty.
+    assert view(click={"control": "owner"})["menu"]["for"] == "owner"
+    state = view(click={"menu": "@priya"})
+    assert [column["count"] for column in state["board"]["columns"]] == [2, 0, 0, 0], state
+    shot_here("task-board-owner")
+    view(click={"control": "owner"})
+    state = view(click={"menu": "Anyone"})
+    assert state["shown"] == 12
+    # A card dragged from Open over Doing (item 12.4): dimmed where it
+    # stands, its ghost under the pointer, Doing's border in the accent.
+    # Dropped there it moves at once, with the message and its Undo.
+    wait_for(lambda: card(view(), "Order badges")["bounds"] is not None,
+             timeout=5, description="the card drawn")
+    state = view(drag={"press": {"row": card(view(), "Order badges")["row"]}})
+    # Low enough over Doing's one card that the ghost overlaps its foot,
+    # and hides it: the ghost's ground is whole.
+    under = card(state, "Review the budget @sam")["bounds"]
+    state = view(drag={"move": {"column": 1, "y": under["y"] + under["height"] + 12}})
+    held = state["board"]["drag"]
+    assert held["dragging"] and (held["from"], held["target"]) == (0, 1), held
+    shot_here("task-board-drag")
+    state = view(drag={"release": True})
+    assert state["board"]["drag"] is None and state["board"]["ended"] == "drop", state["board"]
+    assert card(state, "Order badges")["selected"], state["board"]
+    assert [column["count"] for column in state["board"]["columns"]] == [6, 2, 3, 1]
+    notice = client.call("tasks.entry")["notice"]
+    assert notice["text"].startswith("Moved to Doing \u00b7 wrote line") and notice["undo"], notice
+    shot_here("task-board-dropped")
+    state = view(key={"key": "z", "mods": ["mod"]})
+    assert [column["count"] for column in state["board"]["columns"]] == [7, 1, 3, 1]
+    press("r")
+    client.call("command.run", {"id": "view.collapse_columns"})
+    # The columns back leave the pane narrower than four columns in the
+    # default window. In a wider one the browser columns are widened to
+    # their widest for these two shots and put back after; a window too
+    # wide for even that skips them.
+    widths = client.call("navigation.get")["preferred_widths"]
+    narrow = True
+    try:
+        wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
+    except TimeoutError:
+        for pane, widest in (("sections", 360), ("groups", 400), ("notes", 480)):
+            client.call("view.width", {"pane": pane, "width": widest})
+        try:
+            wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
+        except TimeoutError:
+            print("note: the window is too wide for a narrow board; its two scenes are skipped",
+                  file=sys.stderr)
+            narrow = False
+    if narrow:
+        state = view()
+        board = state["board"]
+        assert board["column"] == board["min_column"] and board["x"] == 0, board
+        shot_here("task-board-narrow")
+        # A card of the last column selected brings its column into sight.
+        state = view(click={"row": card(state, "Cancel the vendor call")["row"]})
+        assert state["board"]["x"] == board["width"] - board["room"], state["board"]
+        wait_for(lambda: card(view(), "Cancel the vendor call")["bounds"] is not None,
+                 timeout=5, description="the last column drawn")
+        shot_here("task-board-narrow-scrolled")
+    for pane, width in widths.items():
+        client.call("view.width", {"pane": pane, "width": width})
+    assert press("b")["layout"] == "list"
 
 
 def task_write_scenes(client, shot_here) -> None:
@@ -1834,6 +1978,7 @@ def main() -> int:
                     shot(app.client, name)
 
                 task_list_scenes(app.client, shot_list)
+                task_layout_scenes(app.client, shot_list)
                 task_write_scenes(app.client, shot_list)
             return 0
         if args.only == "spell":

@@ -319,6 +319,7 @@ checked absent on classic, and with tasks off.
 | `test_tasks_entry.py` | The ways in: the header counts (on and off), Show tasks from each column, the editor and a board, a row's actions, the hides and their marks, and the message with Undo. |
 | `test_tasks_view_list.py` | The list: filters, grouping, order, the footer, the keys, the menus, and the filters remembered in `.wren/tasks.toml` across a restart. Its workspace is `fixtures/tasks/list/`. |
 | `test_tasks_view_write.py` | Writes from a row: keys, clicks and menus, the message and its Undo, and rows held until `r`. |
+| `test_tasks_board.py` | The board layout: the List \| Board switch, `B` and the palette command, the layout kept for each scope across a restart, the four columns and their cards, the keys (arrows, ⇧← and ⇧→, a row's keys on a card) and their Undo, a stale card's move, the board scrolling sideways, the mouse and drag, tasks off, and native X11 cases. |
 
 `tasks.get` reports the task state, and with tasks off it, like plain
 `tasks.view`, plain `tasks.entry` and the view's `write`, `hide` and `undo`,
@@ -439,6 +440,25 @@ was written, `null` for a write that changed nothing), the index's `note`,
 a key is refused while the view has no keyboard. `navigation.get` reports
 the pane as `surface` (`text`, `board`, `raw` or `tasks`), and its
 `can_back` and `can_forward` count views.
+
+With `"list": true` the answer also reports `layout` (`"list"` or `"board"`)
+and `board`, `null` on the list. On the board, `board` holds `columns`
+(each with `status`, `label`, `note`, `count`, `scroll` and its
+`cards`: `row`, `path`, `line`, `description`, `selected`, `held`, `built` and
+`bounds`) and `x`, `room`, `width`, `column` and `min_column`: the board's
+sideways scroll, the room it has, the width it needs, one column's width
+and the least column width. `rows` are the cards, column by column, so a row's clicks and keys
+reach a card. `{"click": {"layout": "list" | "board"}}` clicks a segment of
+the switch and `{"click": {"control": "layout"}}` presses it.
+`{"scroll": {"x": …}}` scrolls the board sideways and `{"scroll":
+{"column": n, "y": …}}` a column (`n` from 0 to 3). `{"drag": …}` drives a
+card's drag: `{"press": {"row": n}}` (or with `x` and `y`), `{"move": {"x",
+"y"}}` or `{"move": {"column": n}}`, `{"release": true}`, `{"leave": true}`,
+`{"blur": true}`, `{"interrupt": true}`, `{"tick": ms}`, or `{"from": row,
+"to": column, "steps": n}` for a whole drag (`n` from 1 to 64, four
+when not given). The board then reports `drag`
+(the card held, with `dragging`, `from`, `target`, `at` and `ghost`) and
+`ended`, how the last drag was let go.
 
 `tasks.entry` reports the ways in: with no parameters `{"tasks", "counts",
 "headers", "marks", "scope", "notice"}`, whether the headers count, each

@@ -305,7 +305,8 @@ keys.
 ## The summary view
 
 The summary view lists the tasks of a workspace, section, group or note in
-the editor pane, and changes them where they are written. It is a view, not
+the editor pane, as a list or as a [board](#the-board) of status columns,
+and changes them where they are written. It is a view, not
 a note: no file stands behind it, it never becomes the open document, and
 the note under it keeps its draft, caret and undo history. Everything it
 does is written into the notes as plain text, as the editor does.
@@ -349,9 +350,10 @@ setting hides only the counts; the view and Show tasks stay.
 ### What it shows
 
 The header holds the **scope chip**, for example "Tasks in Planning, group
-▾". It opens **Show tasks in**, a menu of the workspace and the section,
-group and note the view lies in (below a workspace view, the ones the tree
-has selected), with the current one checked. Under it come the filters:
+▾", and at its right the **List | Board** switch. The chip opens **Show
+tasks in**, a menu of the workspace and the section, group and note the view
+lies in (below a workspace view, the ones the tree has selected), with the
+current one checked. Under the header come the filters:
 
 | Control | Choices |
 |---|---|
@@ -418,7 +420,7 @@ controls; ↵ or Space presses a control and ↓ opens a menu control's menu.
 | Key | Does |
 |---|---|
 | ↑ ↓ or `k` `j` | Select the previous or next row. PgUp, PgDn, Home and End move further. |
-| ↵ | Open the note at the row's line (found by the rule under [Writing to notes](#writing-to-notes)). If the task is not there, the note opens and a message says "This task changed since the list was built; the note is open". Back returns to the view, also when that note was already under it. |
+| ↵ | Open the note at the row's line. The task is looked for on that line first, and found there while the line still reads as the task, even when another task of the note reads the same. Only when that line has changed does Wren look elsewhere in the note, and then only for a single line that reads the same (writes are stricter, under [Writing to notes](#writing-to-notes)). With no such line, or more than one, the note opens without moving to a task and a message says "This task changed since the list was built; the note is open". Back returns to the view, also when that note was already under it. |
 | Space, ⌘↵ / Mod+Enter | Toggle the task done, or back to open, as in the editor. ⌘↵ is the key of **Toggle a task**, so it follows a rebinding. |
 | `s` | Status menu. |
 | `d` | The calendar, to set or clear the due date. |
@@ -465,7 +467,116 @@ tokens are not, and the caret is at the end. ↵ writes it ("Description
 changed", with Undo). Esc, or leaving the field, cancels and writes nothing.
 Tab does nothing. An empty description is refused: "A task needs a
 description; nothing was written". While the field is open the view's
-toggle and undo keys do nothing.
+toggle and undo keys do nothing. If the task reads the same as another task
+of its note, the field closes, writing nothing, when that note's tasks
+change outside Wren while it is open, and so it does when another task of
+its note comes to read the same: the two can no longer be told apart.
+
+### The board
+
+The **List | Board** switch in the view's header shows the tasks of the same
+scope as columns, one for each status. Click a segment, press `B` while the list or
+the board has the keyboard, or run **Toggle task board** (`tasks.toggle_board`,
+in the palette and the View menu on macOS; it has no default key). On the
+switch itself, ↵ or Space flips it. Switching is not a step in Back and
+Forward, and a menu open over the view closes.
+
+The choice is kept for each scope, in
+[`.wren/tasks.toml`](workspace-folder.md#wrentaskstoml), beside its
+filters, so a group can open as a board and the workspace as a list. Wren
+writes `layout = "board"` for the board and removes the key when it saves the
+list. If `.wren/tasks.toml` was read as read-only, the layout does not
+change and the message says why; if it cannot be saved, the layout stays
+for this session, the message says so, and Wren tries again on the next
+save.
+
+**The columns** are Open, Doing, Done and Cancelled, always all four, each
+headed with its name and the number of cards it shows. A box with no status
+of its own (`[?]`) is an open card and shows its symbol. A task with several
+owners is one card. On the board:
+
+- The scope, owner, due and priority filters and Hide done apply, as in the
+  list. Done and Cancelled say "· 14 days" in their heads while Hide done is
+  on.
+- The status chips, Show all and Group by are not drawn, because the
+  columns are the statuses. Their settings are kept, and apply again on the
+  list.
+- Each column scrolls on its own. The columns share the pane down to about
+  200 px each; in a narrower pane the board scrolls sideways.
+- An empty column stays, with a count of 0.
+
+**A card** shows the description, wrapped to three lines and ending in "…"
+if there is more. If the "…" hides an owner, the owners follow on a line of
+their own, as many as fit and then "+N"; the task form (`e`) lists them all.
+Under it come the priority, the date as the list's row shows it (the due
+date, red and bold when overdue; on a finished card its done or cancelled
+date, or the due date when it has none), and the note it comes from, as
+group › note. In a narrow column the note gets a line of its own when there
+is a priority or date above it. A card draws no status box, except the
+symbol of a box with no status of its own. A done or cancelled card is struck
+through and dimmed. The selected card has a ring, in the accent colour
+while the board has the keyboard and a quieter one otherwise.
+
+**Order.** Within a column, cards are in the list's order: overdue first,
+then by priority, then by due date, then in the tree's order. There is no
+manual order, and nothing is written to a note or to a file to keep one.
+
+**Cards stay where they are,** as rows do, with one difference. A write
+that changes the status (a move, Space, the status menu or the task form)
+sends the card to its place in the new column at once, and it stays shown
+there even if the filters no longer keep it, such as a done task under the
+Overdue filter. A write that leaves the status alone (a new priority or due
+date, an edit) holds the card at its place in its column. `r`, a change of
+filter or scope, a switch of layout, or leaving the view lets the cards move
+to where they now belong. **Undo** puts the task line back and, while the
+hold it left still stands, the card where it stood; after `r`, a filter, the
+scope or the layout, or leaving the view, the card shows where the current
+filters and order put it.
+
+**Moving a card.** Drag it onto another column, or press ⇧← or ⇧→ to move
+it to the column at the left or the right (Open, Doing, Done, Cancelled).
+The move is written as the status menu would write it: the box changes and
+the done and cancelled dates follow, as with a toggle. A box with no status
+counts as Open, so ⇧→ makes it Doing. Past the first or the last column, and
+on a drop in the card's own column, nothing is written. Each move shows a
+message, "Moved to Doing · wrote line 12 of Work/Planning/Roadmap.md", with
+**Undo**, and ⌘Z / Mod+Z undoes it. A held ⇧← or ⇧→ moves once.
+
+**Keys on the board** are the [list's](#keys-in-the-view) where they mean
+the same: Space and ⌘↵ / Mod+Enter toggle, `s`, `p`, `d`, `e`, `+`, `-`, F2,
+↵, `r`, `b`, and ⌘Z / Mod+Z. The arrows are the board's own:
+
+| Key | Does |
+|---|---|
+| ← → | Select the nearest card, by where it shows, in the next column that has cards. Empty columns are passed over, and nothing happens at the ends. |
+| ↑ ↓ or `k` `j` | Select the card above or below, in the same column. |
+| Home, End, PgUp, PgDn | The first or last card of the column, or a column's height of cards up or down. |
+| ⇧← ⇧→ | Move the selected card one column. |
+
+With no card selected, the arrows, Home, End, PgUp and PgDn select the first card; ⇧← and ⇧→ need a selected card. The footer's
+hint on the board reads "⇧←→ move · Space toggle · S D P · E edit · F2
+rename · ↵ open · R refresh", and drops whole pieces from its end in a narrow
+pane.
+
+**The mouse.** A click on a card selects it. A click on its priority opens
+the priority menu, and on its date the calendar. A right-click opens its task
+menu, and a double-click on its description edits it in place, as F2 does.
+Nothing on a card cycles its status; drag it instead.
+
+- **Drag.** Press on a card and move the pointer about 4 px. The card
+  dims where it stands, a copy of it follows the pointer, and the column
+  under the pointer has an accent border when a drop there would move the
+  card. Near the left or right edge of a board wider than the pane, it
+  scrolls sideways under the card; the wheel scrolls a column.
+- **A drop** on another column writes the status. A drop on the card's own
+  column, off the board, or with the pointer nowhere known writes nothing.
+- **What cancels a drag,** with nothing written: Esc, the pointer leaving
+  the window, the window losing the keyboard, another mouse button, a click
+  elsewhere in the view, and anything that takes the board from under the
+  card: a menu, the palette, a dialog, another scope or layout, or a rebuild
+  of the list (a note changed on disk) that finds the task gone, rewritten or
+  no longer told from another. While a card is dragged no other key does
+  anything. Touch does not drag.
 
 ### Writing to notes
 
@@ -482,18 +593,33 @@ stays the one place the task lives.
   place, after the open note's draft is saved. The write makes no conflict
   copy of its own note; if saving the open draft needs one, that happens
   first and the write is blocked.
-- **A row that is out of date** is refused. Wren looks for the task at the
-  row's line, then for the one line anywhere in the note that reads the
-  same. If it finds none, or cannot tell two apart, or the file changed
-  while it wrote, nothing is written, the list is read again, and the
-  message says "This task changed; the list was refreshed".
+- **A row or card that is out of date** is refused. Wren looks for the task
+  at its line, then for the one line anywhere in the note that reads the
+  same. A task is *twinned* when another task of its note read the same when
+  the list was built: the other line may be that task, so a twinned task is
+  written only on its own line, and only while every task line of the note
+  (the whole line, whether or not the view shows it, without its line ending
+  or a first-line byte order mark, and its line number) is as the list read
+  it: a task line added,
+  removed or changed, or moved to another line number (by a line added above
+  it, say), refuses the write. A task that is not twinned is found by the rule above.
+  A menu, the calendar or the form left open while the list changed under it
+  is refused the same way once two tasks of its note read as its task does
+  and neither stands on the line it was opened on.
+  If Wren finds no line, or the file changed while it wrote, nothing is
+  written, the list is read again, and the message says "This task changed;
+  the list was refreshed".
 
 Every write shows a message under the list: what changed and where, for
 example "Done · wrote line 12 of Work/Planning/Roadmap.md", with **Undo**.
 It stays six seconds and the next message replaces it. A refusal is said in
 the message, with no Undo. Undo, from the message or from ⌘Z / Mod+Z, puts
 the line back through the same path and with the same check: if the task
-has changed since, it is refused and forgotten. Every undo of a task write
+has changed since, it is refused and forgotten, and when the write left
+another task of its note reading the same, so are the older undos of that
+note's task lines, which could no longer be told apart. Whether a write
+left such a twin is recorded when the write is made, and not asked again
+when it is undone. Every undo of a task write
 says what it undid and where ("Undone: Done · wrote line 3 of
 Work/Tasks/B.md"), and a refused one says "Nothing undone:" and why; undoing a
 group exclusion or the counts toggle shows no message. Undo is Wren's own stack of
@@ -501,11 +627,14 @@ task-line and note front-matter writes, a hundred deep, and holds until you
 leave the workspace. In the open note it is one more step of
 the editor's history, not a step back in it.
 
-**Rows stay where they are** until you press `r`, change a filter or the
-scope, or leave the view. A task marked done under the Open chip stays in
+**Rows stay where they are** until you press `r`, change a filter, the scope
+or the layout, or leave the view. A task marked done under the Open chip stays in
 the list, struck through, rather than vanishing under your cursor. A task
 that moves to another line is followed when exactly one line matches; the
-hold is let go when the task is gone or cannot be told from another.
+hold is let go when the task is gone or cannot be told from another. A held
+task that reads the same as another task of its note is let go as soon as
+that note's tasks change outside Wren: its line alone no longer says which
+of the two it is.
 
 ### Hiding tasks
 

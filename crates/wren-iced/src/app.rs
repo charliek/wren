@@ -780,10 +780,14 @@ impl App {
             Message::MenuCommand(key) => return self.menu_command(&key),
             Message::DayCheck => self.check_day(),
             Message::Tick => {
+                // A card dragged near a side of the task board scrolls it.
+                // A card is held only with tasks on: with them off no
+                // clock is read for one.
+                let scrolled = self.card_drag_tick();
                 self.count_words(Instant::now());
                 #[cfg(feature = "smoke-test")]
                 if self.timer_held {
-                    return Task::none();
+                    return scrolled;
                 }
                 // A message exists only with tasks on: with them off no
                 // clock is read for one.
@@ -792,8 +796,9 @@ impl App {
                 }
                 if self.session.is_some() {
                     let task = self.process_core(Op::Tick).task;
-                    return self.spawn_reconcile(task);
+                    return Task::batch([scrolled, self.spawn_reconcile(task)]);
                 }
+                return scrolled;
             }
             Message::Reconciled(result) => return self.reconciled(result),
             Message::Loaded(generation, outcome) => {

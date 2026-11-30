@@ -13,6 +13,37 @@ version's section as its notes, and publishes to the apt repo. See
 
 ## [Unreleased]
 
+### Added
+
+- **The task board.** The task summary view has a **List | Board** switch in
+  its header (`B`, or **Toggle task board** in the palette). The board shows
+  Open, Doing, Done and Cancelled as four columns, each with its count, and
+  takes the view's scope, owner, due and priority filters and Hide done.
+  Drag a card to another column, or press ⇧← or ⇧→, to change its status;
+  the dates follow, and the message offers Undo. Arrow keys move between
+  cards, and the list's keys act on the selected card. A narrow window
+  scrolls the board sideways. Wren keeps the choice for each scope,
+  writing `layout = "board"` in `.wren/tasks.toml` and removing the key when
+  it saves the list. See
+  [Tasks](https://charliek.github.io/wren/reference/tasks/#the-board).
+
+### Changed
+
+- A task from the task view that has an identical twin in its note is
+  written only on its own line, and only while the note's task lines are as
+  the view listed them. Before, Wren could write the other task, which could
+  have shifted onto the original line. A write to a stale target is refused
+  with "This task changed; the list was refreshed".
+
+### Fixed
+
+- In a scrolled task list, a row's menus and calendar hung at the wrong
+  place: the list's scroll was not counted.
+- A description edited in place in the task view keeps the keyboard when the
+  list is rebuilt under it, while the edited row or card is still shown.
+- The selected task in the view follows its own task through a rebuild
+  without being carried to another line by an ambiguous same-text match.
+
 ## v0.3.0 — 2026-11-27
 
 ### Added

@@ -880,11 +880,15 @@ impl App {
                     line,
                     before,
                     after,
+                    twinned,
+                    prints,
                     ..
                 } => self.task_write_seen(Seen::Line {
                     line: *line,
                     before: before.clone(),
                     after: after.clone(),
+                    twinned: *twinned,
+                    prints: *prints,
                 }),
                 Event::TaskSwitchWritten { before, after, .. } => {
                     self.task_write_seen(Seen::Switch {
@@ -1499,6 +1503,7 @@ mod tests {
                 note,
                 line: 0,
                 expect: "- [ ] a".into(),
+                twinned: None,
                 change: wren_core::task_write::LineChange::Line("- [x] a".into()),
             })
             .unwrap();

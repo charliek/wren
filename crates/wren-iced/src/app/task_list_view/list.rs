@@ -7,7 +7,7 @@ use iced::keyboard::Key;
 use iced::widget::{column, container, mouse_area, row, scrollable, svg, Space};
 use iced::{Element, Fill, Shrink, Task};
 use wren_core::tasks::TaskRecord;
-use wren_core::tasks_file::{GroupBy, TaskFilters};
+use wren_core::tasks_file::{GroupBy, Layout, TaskFilters};
 use wren_core::theme::Rgb;
 use wren_markdown::date::{Date, Parsed};
 use wren_markdown::status::StatusType;
@@ -35,7 +35,10 @@ pub(in crate::app) fn box_face(record: &TaskRecord) -> Result<StatusType, char> 
 }
 
 /// A row's box, by [`box_face`].
-fn row_box<'a>(record: &TaskRecord, colors: &wren_core::theme::Colors) -> Element<'a, Message> {
+pub(super) fn row_box<'a>(
+    record: &TaskRecord,
+    colors: &wren_core::theme::Colors,
+) -> Element<'a, Message> {
     let symbol = match box_face(record) {
         Ok(status) => return task_box(status, colors),
         Err(symbol) => symbol,
@@ -145,6 +148,16 @@ pub(in crate::app) fn source_text(record: &TaskRecord, title: &str, by_note: boo
     if by_note {
         return heading.unwrap_or("Top of note").to_owned();
     }
+    let mut text = note_source(record, title);
+    if let Some(heading) = heading {
+        text.push_str(" \u{b7} ");
+        text.push_str(heading);
+    }
+    text
+}
+
+/// The note a task comes from, as "group › note".
+pub(in crate::app) fn note_source(record: &TaskRecord, title: &str) -> String {
     let group = record
         .path
         .as_path()
@@ -152,12 +165,7 @@ pub(in crate::app) fn source_text(record: &TaskRecord, title: &str, by_note: boo
         .and_then(|parent| parent.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut text = format!("{group} \u{203a} {title}");
-    if let Some(heading) = heading {
-        text.push_str(" \u{b7} ");
-        text.push_str(heading);
-    }
-    text
+    format!("{group} \u{203a} {title}")
 }
 
 impl App {
@@ -169,7 +177,8 @@ impl App {
             .unwrap_or(UNDRAWN_HEIGHT)
     }
 
-    /// Select the entry `entry` and scroll it into view.
+    /// Select the entry `entry` and scroll it into view: a row of the
+    /// list, or a card of the board.
     pub(in crate::app) fn select_entry(&mut self, entry: usize) -> Task<Message> {
         let Some(selected) = (self.task_list.listing.record(entry).is_some())
             .then(|| select(&self.task_list.listing, entry))
@@ -177,6 +186,9 @@ impl App {
             return Task::none();
         };
         self.task_list.selected = Some(selected);
+        if self.task_list.layout() == Layout::Board {
+            return self.reveal_card(entry);
+        }
         let top = self.task_list.listing.tops[entry];
         let height = self.list_height();
         let scroll = self.task_list.scroll;
@@ -260,7 +272,7 @@ impl App {
         (task, false)
     }
 
-    /// The view's body: its filters over its list.
+    /// The view's body: its filters over its list, or over its board.
     pub(in crate::app) fn task_list_body(&self) -> Element<'_, Message> {
         let colors = self.definition.colors;
         let list = &self.task_list;
@@ -274,7 +286,9 @@ impl App {
         let has_keys = self.task_view_has_keys();
         let definition = self.definition;
         let tools = self.task_list_controls(&filters, serial);
-        let body: Element<'_, Message> = if list.listing.entries.is_empty() {
+        let body: Element<'_, Message> = if filters.layout == Layout::Board {
+            self.board_body(&filters, serial)
+        } else if list.listing.entries.is_empty() {
             let scope = self.task_view().cloned().unwrap_or(Scope::Workspace);
             container(
                 chrome::label(
@@ -301,6 +315,19 @@ impl App {
                 .style(move |_| chrome::surface(definition, colors.editor, 0.0, false)),
         )
         .on_press(Message::TaskView(Event::Press));
+        // A press on a card of the board may take the card up in the
+        // batch that gives the view the keyboard from another column, and
+        // Escape there puts it down (item 12.4), while a shortcut there is
+        // dropped as typed after a press: the wrapper built before that
+        // press still reports both. Only then: a palette, a dialog, the
+        // calendar, the form and the field of an edit in place count their
+        // own Escapes.
+        let elsewhere = self.column != crate::app::columns::Column::Editor
+            && self.palette.is_none()
+            && self.dialog.is_none()
+            && self.calendar.is_none()
+            && self.task_form.is_none();
+        let late = filters.layout == Layout::Board && elsewhere && list.describe.is_none();
         // A description edited in place has the keys in its field.
         list_keys(
             content,
@@ -308,6 +335,7 @@ impl App {
             serial,
             |key| Message::TaskView(Event::Key(key)),
         )
+        .passing_after_press(late)
         .into()
     }
 
@@ -430,7 +458,7 @@ impl App {
         // listing: a row that takes its place after a rebuild starts afresh.
         let description: Element<'a, Message> =
             match (self.task_list.describe.as_ref()).filter(|describe| describe.entry == entry) {
-                Some(describe) => self.describe_field(describe, serial),
+                Some(describe) => self.describe_field(describe, serial, [1, 4]),
                 None => list_keys::keyed(
                     mouse_area(container(description).clip(true).width(Fill))
                         .on_press(Message::TaskView(Event::Click {
@@ -594,6 +622,39 @@ mod tests {
             Some(record.source.as_str())
         );
         assert!(!app.session.as_ref().unwrap().document().unwrap().dirty());
+    }
+
+    /// A row is laid out in the list's scroller as if nothing were
+    /// scrolled: its menus hang where it shows, the list's scroll higher.
+    #[test]
+    fn a_menu_hangs_under_its_row_where_a_scrolled_list_shows_it() {
+        let (_directory, mut app) = fixture();
+        let entry = app.task_list.selected.as_ref().unwrap().entry;
+        let laid =
+            |y: f32| iced::Rectangle::new(iced::Point::new(700.0, y), iced::Size::new(26.0, 40.0));
+        (app.task_list.drawn.borrow_mut()).extend([
+            (Control::Cell(entry, Cell::Box), laid(500.0)),
+            (Control::Cell(entry, Cell::Priority), laid(500.0)),
+            (Control::Row(entry), laid(498.0)),
+        ]);
+        let _ = app.update(Message::TaskView(Event::Scrolled {
+            y: 120.0,
+            height: 400.0,
+        }));
+        assert_eq!(
+            app.task_control_at(Control::Row(entry)).map(|at| at.y),
+            Some(378.0)
+        );
+        for (key, cell) in [("s", Cell::Box), ("p", Cell::Priority)] {
+            batch(&mut app, &[letter(key)]);
+            let anchor = app.task_list.menu.as_ref().expect(key).anchor();
+            assert_eq!((anchor.x, anchor.y), (700.0, 380.0), "{cell:?}");
+            batch(&mut app, &[named(Named::Escape)]);
+        }
+        // The controls over the list are not in its scroller.
+        let chip = laid(110.0);
+        (app.task_list.drawn.borrow_mut()).push((Control::Owner, chip));
+        assert_eq!(app.task_control_at(Control::Owner), Some(chip));
     }
 
     #[test]

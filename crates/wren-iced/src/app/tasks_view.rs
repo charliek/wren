@@ -570,6 +570,9 @@ pub enum Event {
     Key(crate::list_keys::ListKey),
     /// The list scrolled to `y`, and is `height` tall.
     Scrolled { y: f32, height: f32 },
+    /// A column of the board scrolled to `offset`, or with no column, the
+    /// board sideways.
+    BoardScrolled { column: Option<usize>, offset: f32 },
     /// A click in the view or its menu, in the batch of the view whose
     /// serial it carries (`task_list_view::ListState`).
     Click {
@@ -583,6 +586,13 @@ pub enum Event {
         serial: u64,
         instance: u64,
         event: crate::line_field::LineEvent,
+    },
+    /// What the board's pointer wrapper reported (`crate::card_drag_view`):
+    /// a press, the motion and the release of a card held, in the batch of
+    /// the view whose serial it carries (`task_list_view/card_pointer.rs`).
+    Pointer {
+        serial: u64,
+        event: crate::card_drag_view::Pointer,
     },
 }
 
@@ -796,12 +806,13 @@ impl App {
     }
 
     /// The pane's header over a task view: Back and Forward, then the
-    /// scope chip, which opens "Show tasks in".
+    /// scope chip, which opens "Show tasks in", and at the right the List |
+    /// Board switch, which a narrow pane keeps whole: the chip gives way.
     pub(super) fn task_view_header(&self, scope: &Scope) -> Element<'_, Message> {
         row![
             self.history_buttons(),
-            self.task_scope_chip(scope),
-            iced::widget::space::horizontal()
+            iced::widget::container(self.task_scope_chip(scope)).width(iced::Fill),
+            self.task_layout_switch()
         ]
         .spacing(6)
         .align_y(iced::Center)

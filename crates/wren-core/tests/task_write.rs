@@ -11,7 +11,7 @@ use wren_core::fs_store::{Fault, RelPath};
 use wren_core::index::{QueryKind, Scope};
 use wren_core::model::NoteId;
 use wren_core::ops::{Event, ExternalChangeKind, Op, OpError, Session, SessionOptions, Trash};
-use wren_core::task_write::{LineChange, SwitchChange, CHANGED, SWITCH_CHANGED};
+use wren_core::task_write::{self, LineChange, SwitchChange, TasksPrint, CHANGED, SWITCH_CHANGED};
 use wren_core::tasks::NoteFlags;
 use wren_markdown::date::Date;
 use wren_markdown::status::StatusType;
@@ -120,6 +120,7 @@ fn edit_line(note: NoteId, line: usize, expect: &str, change: LineChange) -> Op 
         note,
         line,
         expect: expect.into(),
+        twinned: None,
         change,
     }
 }
@@ -430,6 +431,103 @@ fn a_line_that_moved_is_found_and_one_that_cannot_be_told_apart_is_refused() {
     let error = fail(&mut session, toggle(list, 2, "- [ ] another"));
     assert_eq!(error.message, CHANGED);
     assert_eq!(read(root.path(), LIST_PATH), shifted);
+}
+
+/// A task listed beside a twin (another task line of its note that read
+/// the same) is written only on its own line, and only while the note's
+/// task lines read as they were listed. Once its line reads otherwise, the
+/// one other line of its text is its twin, another task; once the first of
+/// two twins is deleted, the second shifts onto its line and reads as
+/// expected there, but is the other task. Each write is refused as stale.
+#[test]
+fn a_twinned_task_is_found_only_on_its_own_line_in_its_note_as_listed() {
+    let root = fixture();
+    let mut session = session(root.path());
+    let list = note(&session, LIST_PATH);
+    let twins = "- [ ] same\n- [ ] other\n- [ ] same\n";
+    write(root.path(), LIST_PATH, twins);
+    run(&mut session, Op::Reconcile);
+    let print = |session: &Session| {
+        let tasks = session.tasks().unwrap();
+        TasksPrint::of(
+            (tasks.tasks_under(Some(&rel(LIST_PATH))))
+                .map(|task| (task.line, task.source.as_str())),
+        )
+    };
+    assert_eq!(
+        print(&session),
+        TasksPrint::of_source(twins),
+        "the index's print"
+    );
+    let twinned = |line, expect: &str, listed| Op::EditTaskLine {
+        note: list,
+        line,
+        expect: expect.into(),
+        twinned: Some(listed),
+        change: change(Change::ToggleDone),
+    };
+    let refused = |session: &mut Session, op, text: &str| {
+        let error = fail(session, op);
+        assert_eq!(error.message, CHANGED);
+        assert!(stale(&error.events, list));
+        assert!(written(&error.events).is_none() && !saved(&error.events, list));
+        assert_eq!(read(root.path(), LIST_PATH), text);
+    };
+    // As listed, on its own line, it is written.
+    let listed = print(&session);
+    run(&mut session, twinned(0, "- [ ] same", listed));
+    let first = "- [x] same ✅ 2026-11-19\n- [ ] other\n- [ ] same\n";
+    assert_eq!(read(root.path(), LIST_PATH), first);
+    // Its line renamed: the twin on line 2 is the one line of its text now.
+    write(root.path(), LIST_PATH, twins);
+    run(&mut session, Op::Reconcile);
+    let listed = print(&session);
+    let renamed = "- [ ] renamed\n- [ ] other\n- [ ] same\n";
+    write(root.path(), LIST_PATH, renamed);
+    refused(&mut session, twinned(0, "- [ ] same", listed), renamed);
+    // Adjacent twins, the first deleted: the second is on line 0 now.
+    let adjacent = "- [ ] same\n- [ ] same\n- [ ] other\n";
+    write(root.path(), LIST_PATH, adjacent);
+    run(&mut session, Op::Reconcile);
+    let listed = print(&session);
+    let shifted = "- [ ] same\n- [ ] other\n";
+    write(root.path(), LIST_PATH, shifted);
+    refused(&mut session, twinned(0, "- [ ] same", listed), shifted);
+    // Twins told apart only by a byte order mark are twins: the index's
+    // records, read as a view reads them, say so, and renamed or shifted
+    // the first is refused.
+    let marked = "\u{feff}- [ ] same\n- [ ] same\n";
+    for theirs in [
+        "\u{feff}- [ ] renamed\n- [ ] same\n",
+        "\u{feff}- [ ] same\n",
+    ] {
+        write(root.path(), LIST_PATH, marked);
+        run(&mut session, Op::Reconcile);
+        let tasks = session.tasks().unwrap();
+        let lines: Vec<(usize, String)> = (tasks.tasks_under(Some(&rel(LIST_PATH))))
+            .map(|task| (task.line, task.source.clone()))
+            .collect();
+        let lines: Vec<(usize, &str)> = lines
+            .iter()
+            .map(|(at, text)| (*at, text.as_str()))
+            .collect();
+        let listed = task_write::twinned_in(&lines, 0).expect("twins");
+        assert_eq!(listed, print(&session));
+        write(root.path(), LIST_PATH, theirs);
+        refused(
+            &mut session,
+            twinned(0, "\u{feff}- [ ] same", listed),
+            theirs,
+        );
+    }
+    write(root.path(), LIST_PATH, shifted);
+    run(&mut session, Op::Reconcile);
+    // Not twinned, the same write is ring 1's: the line where it was.
+    run(&mut session, toggle(list, 0, "- [ ] same"));
+    assert_eq!(
+        read(root.path(), LIST_PATH),
+        "- [x] same ✅ 2026-11-19\n- [ ] other\n"
+    );
 }
 
 #[test]

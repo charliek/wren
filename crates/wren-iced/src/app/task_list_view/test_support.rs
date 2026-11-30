@@ -40,8 +40,13 @@ pub(super) fn copy(from: &Path, to: &Path) {
 /// An app on the workspace at `root`, as a launch opens it, today
 /// pinned to Thursday 19 November 2026.
 pub(super) fn launch(directory: &Path, root: &Path) -> App {
+    launch_with(directory, root, "")
+}
+
+/// [`launch`], with `more` settings after the fixture's.
+pub(super) fn launch_with(directory: &Path, root: &Path, more: &str) -> App {
     let config = directory.join("config.conf");
-    std::fs::write(&config, SETTINGS).unwrap();
+    std::fs::write(&config, format!("{SETTINGS}{more}")).unwrap();
     let options = Options {
         editor: true,
         ..Options::default()
@@ -57,10 +62,20 @@ pub(super) fn launch(directory: &Path, root: &Path) -> App {
 
 /// The M11 fixture, with the view of the workspace open.
 pub(super) fn fixture() -> (tempfile::TempDir, App) {
+    fixture_with("", None)
+}
+
+/// [`fixture`], with `more` settings and, when given, this
+/// `.wren/tasks.toml`.
+pub(super) fn fixture_with(more: &str, tasks_toml: Option<&str>) -> (tempfile::TempDir, App) {
     let directory = crate::test_support::tempdir();
     let root = directory.path().join("workspace");
     copy(Path::new(FIXTURE), &root);
-    let mut app = launch(directory.path(), &root);
+    if let Some(text) = tasks_toml {
+        std::fs::create_dir_all(root.join(".wren")).unwrap();
+        std::fs::write(root.join(".wren/tasks.toml"), text).unwrap();
+    }
+    let mut app = launch_with(directory.path(), &root, more);
     let _ = app.dispatch(Command::ShowTasks(Scope::Workspace));
     let _ = app.update(Message::Tick);
     assert!(app.task_view_has_keys());

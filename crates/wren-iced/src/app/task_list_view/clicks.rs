@@ -1,6 +1,7 @@
 //! The task view's clicks, and the routing of all of its input.
 
 use iced::Task;
+use wren_core::tasks_file::Layout;
 
 use super::{Cell, Control};
 use crate::app::columns::Column;
@@ -39,6 +40,8 @@ pub enum Click {
         entry: usize,
     },
     Control(Control),
+    /// A segment of the List | Board switch: show its layout.
+    Layout(Layout),
     Menu(host_menu::Event),
 }
 
@@ -70,8 +73,20 @@ impl App {
             }
             return Task::none();
         }
-        if let Event::Click { serial, .. } = event {
-            self.enter_batch(serial);
+        // The pointer's motion enters no batch: it is reported every frame
+        // while a card is held, and a new batch clears the copies still to
+        // come of the keys the view read, so a late copy of a key typed
+        // mid-drag would reach the app. Only its press and its release
+        // need the batch's gate.
+        match &event {
+            Event::Pointer {
+                event: crate::card_drag_view::Pointer::Moved { .. },
+                ..
+            } => {}
+            Event::Click { serial, .. } | Event::Pointer { serial, .. } => {
+                self.enter_batch(*serial);
+            }
+            _ => {}
         }
         if self.task_view().is_none() || self.dialog.is_some() || self.palette.is_some() {
             return Task::none();
@@ -92,10 +107,17 @@ impl App {
                 self.task_list.scroll = y;
                 self.task_list.height = Some(height);
                 // An edit whose row is out of the rows built has no field.
-                if (self.task_list.describe.as_ref())
-                    .is_some_and(|describe| !self.built_rows().contains(&describe.entry))
+                if self.task_list.layout() == Layout::List
+                    && (self.task_list.describe.as_ref())
+                        .is_some_and(|describe| !self.built_rows().contains(&describe.entry))
                 {
                     self.task_list.describe = None;
+                }
+                Task::none()
+            }
+            Event::BoardScrolled { column, offset } => {
+                if self.task_list.layout() == Layout::Board {
+                    self.board_scrolled(column, offset);
                 }
                 Task::none()
             }
@@ -116,7 +138,16 @@ impl App {
                     None => Task::none(),
                 }
             }
+            // The board's pointer: a card held, dragged and let go.
+            Event::Pointer { event, .. } => self.card_pointer(event),
             Event::Click { click, .. } => {
+                // A click with a card in the pointer's hand lets go of it,
+                // and one that came while the card was dragged does no
+                // more: it was not aimed at what it would now act on.
+                if self.card_drag_click() {
+                    self.task_list.stopped = true;
+                    return Task::none();
+                }
                 // A press ends what its batch may still do; one after
                 // something opened in the batch, or after another press, is
                 // dropped, but for the second press of a double-click on a
@@ -155,14 +186,48 @@ impl App {
         }
     }
 
+    /// The part of a card of the board a click is aimed at, which a frame
+    /// must have drawn where it now stands: the card for a press on it or
+    /// a right-press, its description for a double-click, and the cell for
+    /// a cell's press (a card draws no box, so the card for that).
+    fn card_part(&self, click: &Click) -> Option<Control> {
+        if self.task_list.layout() != Layout::Board {
+            return None;
+        }
+        match *click {
+            Click::Select { entry, .. } | Click::RowMenu { entry, .. } => Some(Control::Row(entry)),
+            Click::Describe { entry, .. } => Some(Control::Cell(entry, Cell::Description)),
+            Click::Cell {
+                entry,
+                cell: Cell::Box,
+                ..
+            } => Some(Control::Row(entry)),
+            Click::Cell { entry, cell, .. } => Some(Control::Cell(entry, cell)),
+            Click::Open { .. } | Click::Control(_) | Click::Layout(_) | Click::Menu(_) => None,
+        }
+    }
+
     /// A click, read in its batch.
     fn task_list_click(&mut self, click: Click) -> Task<Message> {
         let current = |app: &Self, generation: u64, entry: usize| {
             generation == app.task_list.generation && app.task_list.listing.record(entry).is_some()
         };
+        // A card, or a part of one, pressed before any frame showed it
+        // where it now stands (a listing built again, not yet drawn) was
+        // aimed at what the old frame showed: nothing changes, not even
+        // an edit in place.
+        if let Some(part) = self.card_part(&click) {
+            if !self.card_click_stands(part) {
+                return Task::none();
+            }
+        }
         // A click anywhere in the view ends an edit in place, writing
-        // nothing, before it does what it does.
-        self.task_list.describe = None;
+        // nothing, before it does what it does; but a layout switch ends
+        // it only when it switches, so a refused one, or a click on the
+        // segment pressed, keeps the edit (as the command does).
+        if !matches!(click, Click::Layout(_)) {
+            self.task_list.describe = None;
+        }
         match click {
             Click::Select { generation, entry } => {
                 if !current(self, generation, entry) {
@@ -171,6 +236,9 @@ impl App {
                 self.task_list.selected_in_batch = Some((generation, entry));
                 self.column = Column::Editor;
                 self.task_list.focus = None;
+                // On the board the press may take the card up: where it
+                // shows is read before its selection scrolls anything.
+                self.note_card_click(generation, entry);
                 let task = self.select_entry(entry);
                 Task::batch([task, self.column_focus()])
             }
@@ -194,7 +262,14 @@ impl App {
                 self.column = Column::Editor;
                 self.task_list.focus = None;
                 let selected = self.select_entry(entry);
-                let acted = self.click_cell(entry, cell);
+                // A card draws no status box, so no click on the board
+                // cycles one (item 12.4): its column says its status, and
+                // a drag or the status menu changes it.
+                let acted = if cell == Cell::Box && self.task_list.layout() == Layout::Board {
+                    Task::none()
+                } else {
+                    self.click_cell(entry, cell)
+                };
                 // The calendar the click opened takes the keyboard alone.
                 if self.calendar.is_some() || self.task_form.is_some() {
                     return Task::batch([selected, acted]);
@@ -219,11 +294,24 @@ impl App {
                 let opened = self.open_entry_menu(crate::app::task_menus::MenuKind::Task, entry);
                 Task::batch([selected, opened, self.column_focus()])
             }
+            // A control the layout shown does not draw (a status chip, Show
+            // all or Group by on the board) is nothing to click: a click
+            // queued before a switch does nothing after it.
+            Click::Control(control) if !self.control_shown(control) => Task::none(),
             Click::Control(control) => {
                 // A click leaves the keyboard with the list: only keys
                 // walk the controls.
                 self.column = Column::Editor;
                 let task = self.press_control(control);
+                self.task_list.focus = None;
+                Task::batch([task, self.column_focus()])
+            }
+            Click::Layout(layout) => {
+                // As a control's click: the keyboard stays with the body.
+                self.column = Column::Editor;
+                let task = self
+                    .change_layout(|_| layout)
+                    .map_or_else(Task::none, |outcome| outcome.task);
                 self.task_list.focus = None;
                 Task::batch([task, self.column_focus()])
             }
@@ -276,10 +364,16 @@ mod tests {
         let generation = app.task_list.generation;
         let order_badges = app.task_list.listing.rows().next().unwrap();
         // Doing's chip has the keys: Enter narrows the list to Review the
-        // budget, which now stands where Order badges was drawn.
+        // budget, which now stands where Order badges was drawn. The List |
+        // Board switch is the Tab stop after the scope chip (item 12.1).
         batch(
             &mut app,
-            &[named(Named::Tab), named(Named::Tab), named(Named::Tab)],
+            &[
+                named(Named::Tab),
+                named(Named::Tab),
+                named(Named::Tab),
+                named(Named::Tab),
+            ],
         );
         assert_eq!(app.task_list.focus, Some(Control::Chip(1)));
         let serial = app.task_list.next_serial();

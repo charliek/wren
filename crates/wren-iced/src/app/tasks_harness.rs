@@ -39,9 +39,14 @@
 //! Writes from the view (item 9.1), each through the function the view's
 //! keys and menus call (`task_target.rs`); with tasks off each answers
 //! `{"tasks": false}` and does nothing:
-//! `{"write": {"path", "line", "expect"?, "change"}}` changes the task on
-//! that line of the note (`expect` is the line a row holds, for a row out
-//! of date; without it, the task the index has there), where `change` is
+//! `{"write": {"path", "line", "expect"?, "twinned"?, "change"}}` changes
+//! the task on that line of the note (`expect` is the line a row holds, for
+//! a row out of date, and `twinned` whether it was listed beside a twin,
+//! with the print of the note's tasks as the index lists them when the
+//! request runs, not as they were when a row listed them: a replay after
+//! the index changed is not a stale twinned target; without `expect`, the
+//! task the index has there, twinned as the index lists it), where
+//! `change` is
 //! `"toggle"`, `"cycle"`, `"raise"`, `"lower"`, or an object with one of
 //! `status`, `due`, `priority`, `add_owner`, `remove_owner`,
 //! `description`, or `line` (the whole line); `{"hide": {"path",
@@ -61,6 +66,45 @@
 //! over the view and releases it, as a pointer does. With `{"list": true}` each row says whether it is
 //! `held` where a write left it, and where it and its cells were drawn
 //! (`bounds`, `cells`).
+//!
+//! The layout (item 12.1): the list's `layout` is `"list"` or `"board"`,
+//! and `board` the board (`null` on the list). `{"click":
+//! {"layout": "list" | "board"}}` clicks that segment of the List | Board
+//! switch, and `{"click": {"control": "layout"}}` presses the switch as
+//! Enter on it does, flipping it.
+//!
+//! The board (item 12.2): `board` holds its `columns`, each with its
+//! `status`, `label`, `note` (what its head says after its name: `"14
+//! days"` while Hide done hides its older work), `count`, `scroll` and
+//! `cards`, each card with its `row` (its place among `rows`, which are
+//! the cards column by column, so a row's requests reach a card), `path`,
+//! `line`, `description`, `selected`, `held`, `built` (whether it is one
+//! of the cards drawn) and `bounds`; and the board's `x` (how far it is
+//! scrolled sideways), `room` (the pane's width), `width` (all four
+//! columns), `column` (one column's width) and `min_column`.
+//! `{"scroll": {"x": f}}` scrolls the board sideways and `{"scroll":
+//! {"column": n, "y": f}}` the nth column, as far as each goes.
+//!
+//! A card dragged (item 12.4): `{"drag": …}` sends what the board's
+//! pointer wrapper reports, each in a batch of its own. `{"press": {"row":
+//! n}}` presses the nth card in the middle of its description, or at `x`
+//! and `y`: the card's
+//! click, then the wrapper's press, which holds the card only when that
+//! place is on it. `{"press": {"x", "y"}}`, with no row, is the wrapper's
+//! press alone. `{"move": {"x", "y"}}` moves the
+//! pointer there, and `{"move": {"column": n}}` to the middle of the part
+//! of the nth column in the pane (`y` may place it). `{"release": true}`
+//! lets go where the pointer is, and `{"release": {…}}` at a place named
+//! as a move's; any other value is refused, nothing let go. `{"leave":
+//! true}` takes the pointer out of the window, `{"blur": true}` the
+//! keyboard from the window, `{"interrupt": true}` presses another button
+//! with the first still down, and `{"tick": ms}` scrolls the board as that
+//! long near a side of the pane does. `{"from": row, "to": column,
+//! "steps": n}` is a whole drag: a press, `n` moves (1 to 64, four when
+//! not given) and the release. The board then reports `drag`, the card
+//! held (`null` with none: its `row`, `dragging`, `from`,
+//! `target`, `at` and `ghost`), `ended`, how the last one was let go, and
+//! each column's `bounds`.
 //!
 //! A description edited in place (item 10.5): `{"key": {"key": "f2"}}` on
 //! the selected row, or `{"click": {"describe": n}}`, a double-click on the
@@ -109,8 +153,15 @@ impl App {
                 let open = request.params.get("open");
                 let click = request.params.get("click");
                 let typed = request.params.get("type");
+                let scroll = request.params.get("scroll");
+                let drag = request.params.get("drag");
                 let list = request.params.get("list").and_then(Value::as_bool) == Some(true);
-                if (press.is_some() || open.is_some() || click.is_some() || typed.is_some())
+                if (press.is_some()
+                    || open.is_some()
+                    || click.is_some()
+                    || typed.is_some()
+                    || scroll.is_some()
+                    || drag.is_some())
                     && !self.preferences.tasks
                 {
                     return Err("Tasks are off".into());
@@ -152,6 +203,44 @@ impl App {
                 }
                 if let Some(click) = click {
                     let task = self.task_view_click(click)?;
+                    let task = synced(self, task);
+                    request.respond(Ok(answer(self)));
+                    return Ok(task);
+                }
+                if let Some(drag) = drag {
+                    let task = self.task_view_drag(drag)?;
+                    let task = synced(self, task);
+                    request.respond(Ok(answer(self)));
+                    return Ok(task);
+                }
+                if let Some(scroll) = scroll {
+                    if self.task_view().is_none()
+                        || self.task_list.layout() != wren_core::tasks_file::Layout::Board
+                    {
+                        return Err("The board is not showing".into());
+                    }
+                    // A field present is a number, whichever form it is
+                    // then read as.
+                    let number = |name: &str| match scroll.get(name) {
+                        None => Ok(None),
+                        Some(value) => (value.as_f64().map(Some))
+                            .ok_or_else(|| format!("scroll's {name} must be a number")),
+                    };
+                    let (x, y) = (number("x")?, number("y")?);
+                    let column = match scroll.get("column") {
+                        None => None,
+                        Some(column) => Some(
+                            (column.as_u64())
+                                .and_then(|column| usize::try_from(column).ok())
+                                .filter(|column| *column < 4)
+                                .ok_or("scroll's column must be 0, 1, 2 or 3")?,
+                        ),
+                    };
+                    let task = match (x, column, y) {
+                        (Some(x), None, None) => self.scroll_board(None, x as f32),
+                        (None, Some(column), Some(y)) => self.scroll_board(Some(column), y as f32),
+                        _ => return Err("scroll needs x, or column (0 to 3) and y".into()),
+                    };
                     let task = synced(self, task);
                     request.respond(Ok(answer(self)));
                     return Ok(task);
@@ -812,6 +901,7 @@ impl App {
         let event = if let Some(name) = click.get("control").and_then(Value::as_str) {
             let controls = [
                 Control::Scope,
+                Control::Layout,
                 Control::Chip(0),
                 Control::Chip(1),
                 Control::Chip(2),
@@ -828,7 +918,16 @@ impl App {
                 .find(|control| control.name() == name)
                 .ok_or_else(|| format!("no control {name:?}"))?;
             Click::Control(control)
+        } else if let Some(layout) = click.get("layout") {
+            Click::Layout(match layout.as_str() {
+                Some("list") => wren_core::tasks_file::Layout::List,
+                Some("board") => wren_core::tasks_file::Layout::Board,
+                other => return Err(format!("no layout {other:?}: list or board")),
+            })
         } else if let Some(entry) = row("row")? {
+            // The harness's click is of no frame: it selects a card out
+            // of sight, or one not yet drawn, as it always did.
+            self.task_list.board.unseen_click = true;
             Click::Select {
                 generation: self.task_list.generation,
                 entry,
@@ -843,16 +942,20 @@ impl App {
             // the edit, in one batch.
             let generation = self.task_list.generation;
             let serial = self.task_list.next_serial();
+            self.task_list.board.unseen_click = true;
             let select = self.update(Message::TaskView(Event::Click {
                 serial,
                 click: Click::Select { generation, entry },
             }));
+            self.task_list.board.unseen_click = true;
             let describe = self.update(Message::TaskView(Event::Click {
                 serial,
                 click: Click::Describe { generation, entry },
             }));
+            self.task_list.board.unseen_click = false;
             return Ok(Task::batch([select, describe]));
         } else if let Some(entry) = row("right")? {
+            self.task_list.board.unseen_click = true;
             Click::RowMenu {
                 generation: self.task_list.generation,
                 entry,
@@ -876,6 +979,7 @@ impl App {
                     ))
                 }
             };
+            self.task_list.board.unseen_click = true;
             Click::Cell {
                 generation: self.task_list.generation,
                 entry,
@@ -902,7 +1006,8 @@ impl App {
             })
         } else {
             return Err(
-                "click needs control, row, source, describe, right, cell, menu or outside".into(),
+                "click needs control, layout, row, source, describe, right, cell, menu or outside"
+                    .into(),
             );
         };
         let serial = self.task_list.next_serial();
@@ -929,13 +1034,157 @@ impl App {
             serial,
             click: event,
         }));
+        self.task_list.board.unseen_click = false;
         Ok(Task::batch([pressed, clicked]))
+    }
+
+    /// A card dragged with the pointer: what the board's wrapper reports of
+    /// it, as the module's description lists.
+    fn task_view_drag(&mut self, drag: &Value) -> Result<Task<Message>, String> {
+        use super::task_list_view::{Click, Control};
+        use super::tasks_view::Event;
+        use crate::card_drag_view::Pointer;
+        if self.task_view().is_none()
+            || self.task_list.layout() != wren_core::tasks_file::Layout::Board
+        {
+            return Err("The board is not showing".into());
+        }
+        let board = (self.task_list.drawn(Control::List)).ok_or("the board is not drawn")?;
+        let lanes = self.lanes_in(board);
+        let number = |of: &Value, name: &str| of.get(name).and_then(Value::as_f64);
+        // A place named by `x` and `y`, or by a column: the middle of the
+        // part of it in the pane.
+        let place = |app: &Self, of: &Value| -> Result<iced::Point, String> {
+            if let Some(column) = of.get("column") {
+                let lanes = app.lanes_in(board);
+                let lane = (column.as_u64())
+                    .and_then(|column| lanes.columns.get(column as usize))
+                    .ok_or("column must be 0 to 3")?;
+                let shown = (lane.intersection(&board)).ok_or("the column is out of the pane")?;
+                let y = number(of, "y").map_or(shown.center_y(), |y| y as f32);
+                return Ok(iced::Point::new(shown.center_x(), y));
+            }
+            match (number(of, "x"), number(of, "y")) {
+                (Some(x), Some(y)) => Ok(iced::Point::new(x as f32, y as f32)),
+                _ => Err("a place needs x and y, or a column".into()),
+            }
+        };
+        let row = |app: &Self, of: &Value, name: &str| -> Result<usize, String> {
+            let row = of
+                .get(name)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("{name} must be a row's number"))?;
+            (app.task_list.listing.rows().nth(row as usize))
+                .ok_or_else(|| format!("the board has no row {row}"))
+        };
+        let pointer = |app: &mut Self, event: Pointer| {
+            let serial = app.task_list.next_serial();
+            app.update(Message::TaskView(Event::Pointer { serial, event }))
+        };
+        // The card's own click, then the wrapper's report of the press:
+        // on its description when no place is given, as its priority and
+        // its date take a press for themselves.
+        let press = |app: &mut Self, entry: usize, at: Option<iced::Point>| {
+            use super::task_list_view::Cell;
+            let at = match at {
+                Some(at) => at,
+                None => (app.task_control_at(Control::Cell(entry, Cell::Description)))
+                    .or_else(|| app.task_control_at(Control::Row(entry)))
+                    .ok_or("the card is not drawn")?
+                    .center(),
+            };
+            let serial = app.task_list.next_serial();
+            let generation = app.task_list.generation;
+            let selected = app.update(Message::TaskView(Event::Click {
+                serial,
+                click: Click::Select { generation, entry },
+            }));
+            let pressed = app.update(Message::TaskView(Event::Pointer {
+                serial,
+                event: Pointer::Pressed { at, board },
+            }));
+            Ok::<_, String>(Task::batch([selected, pressed]))
+        };
+        let last = |app: &Self| app.card_held_at().unwrap_or(lanes.board.center());
+        if let Some(of) = drag.get("press") {
+            let at = match (number(of, "x"), number(of, "y")) {
+                (Some(x), Some(y)) => Some(iced::Point::new(x as f32, y as f32)),
+                _ => None,
+            };
+            // With no row, the wrapper's report alone: a press no card's
+            // click came with.
+            if of.get("row").is_none() {
+                let at = at.ok_or("a press with no row needs x and y")?;
+                return Ok(pointer(self, Pointer::Pressed { at, board }));
+            }
+            let entry = row(self, of, "row")?;
+            return press(self, entry, at);
+        }
+        if let Some(of) = drag.get("move") {
+            let at = place(self, of)?;
+            return Ok(pointer(self, Pointer::Moved { at, board }));
+        }
+        if let Some(of) = drag.get("release") {
+            let at = match of {
+                Value::Bool(true) => last(self),
+                Value::Object(_) => place(self, of)?,
+                _ => return Err("release must be true or a place".into()),
+            };
+            return Ok(pointer(
+                self,
+                Pointer::Released {
+                    at: Some(at),
+                    board,
+                },
+            ));
+        }
+        if drag.get("leave").and_then(Value::as_bool) == Some(true) {
+            return Ok(pointer(self, Pointer::Left));
+        }
+        if drag.get("blur").and_then(Value::as_bool) == Some(true) {
+            return Ok(pointer(self, Pointer::Blurred));
+        }
+        if drag.get("interrupt").and_then(Value::as_bool) == Some(true) {
+            return Ok(pointer(self, Pointer::Interrupted));
+        }
+        if let Some(elapsed) = drag.get("tick").and_then(Value::as_u64) {
+            return Ok(self.card_drag_scroll(std::time::Duration::from_millis(elapsed)));
+        }
+        if drag.get("from").is_some() {
+            let entry = row(self, drag, "from")?;
+            let to = place(self, &json!({"column": drag.get("to")}))?;
+            let steps = match drag.get("steps") {
+                None => 4,
+                Some(steps) => (steps.as_u64())
+                    .filter(|steps| (1..=64).contains(steps))
+                    .ok_or("steps must be 1 to 64")?,
+            };
+            let mut tasks = vec![press(self, entry, None)?];
+            let from = last(self);
+            for step in 1..=steps {
+                let part = step as f32 / steps as f32;
+                let at = iced::Point::new(
+                    from.x + (to.x - from.x) * part,
+                    from.y + (to.y - from.y) * part,
+                );
+                tasks.push(pointer(self, Pointer::Moved { at, board }));
+            }
+            tasks.push(pointer(
+                self,
+                Pointer::Released {
+                    at: Some(to),
+                    board,
+                },
+            ));
+            return Ok(Task::batch(tasks));
+        }
+        Err("drag needs press, move, release, leave, blur, interrupt, tick, or from and to".into())
     }
 
     /// The task view's list, its filters, its menu and where its controls
     /// were drawn.
     fn task_list_snapshot(&self) -> Value {
-        use super::task_list_view::{due_cell, source_text, Cell, Control};
+        use super::task_list_view::{due_cell, note_source, source_text, Cell, Control};
         let Some(scope) = self.task_view() else {
             return Value::Null;
         };
@@ -945,6 +1194,7 @@ impl App {
         let today = self.today();
         let rectangle = |at: iced::Rectangle| json!({"x": at.x, "y": at.y, "width": at.width, "height": at.height});
         let by_note = filters.group_by == wren_core::tasks_file::GroupBy::Note;
+        let on_board = filters.layout == wren_core::tasks_file::Layout::Board;
         let rows: Vec<Value> = listing
             .rows()
             .map(|entry| {
@@ -975,15 +1225,21 @@ impl App {
                     "priority": record.priority.map(|level| level.name()),
                     "due": due.as_ref().map(|cell| cell.text.clone()),
                     "due_look": due.as_ref().map(|cell| cell.look),
-                    "source": source_text(record, &title, by_note),
+                    // A card names its note; a row, what its grouping
+                    // leaves unsaid.
+                    "source": if on_board {
+                        note_source(record, &title)
+                    } else {
+                        source_text(record, &title, by_note)
+                    },
                     "selected": list.selected.as_ref().is_some_and(|selected| selected.entry == entry),
-                    "source_bounds": list.drawn(Control::Source(entry)).map(rectangle),
-                    "bounds": list.drawn(Control::Row(entry)).map(rectangle),
+                    "source_bounds": self.task_control_at(Control::Source(entry)).map(rectangle),
+                    "bounds": self.task_control_at(Control::Row(entry)).map(rectangle),
                     "cells": {
-                        "box": list.drawn(Control::Cell(entry, Cell::Box)).map(rectangle),
-                        "priority": list.drawn(Control::Cell(entry, Cell::Priority)).map(rectangle),
-                        "due": list.drawn(Control::Cell(entry, Cell::Due)).map(rectangle),
-                        "description": list.drawn(Control::Cell(entry, Cell::Description)).map(rectangle),
+                        "box": self.task_control_at(Control::Cell(entry, Cell::Box)).map(rectangle),
+                        "priority": self.task_control_at(Control::Cell(entry, Cell::Priority)).map(rectangle),
+                        "due": self.task_control_at(Control::Cell(entry, Cell::Due)).map(rectangle),
+                        "description": self.task_control_at(Control::Cell(entry, Cell::Description)).map(rectangle),
                     },
                     "held": list.held.iter().any(|hold| hold.holds(record)),
                 })
@@ -1037,7 +1293,65 @@ impl App {
             }
         }
         let (counts, left_out) = self.task_list_counts(scope);
+        let board = filters.layout == wren_core::tasks_file::Layout::Board;
+        let board = board.then(|| {
+            let frame = self.board_frame();
+            let (scrolls, x) = self.board_offsets();
+            let built = self.built_card_entries();
+            let lanes = list.drawn(Control::List).map(|pane| self.lanes_in(pane));
+            let (drag, ended) = self.card_drag_snapshot();
+            let columns: Vec<Value> = super::task_list::COLUMNS
+                .iter()
+                .enumerate()
+                .map(|(column, status)| {
+                    let cards: Vec<Value> = (listing.groups.get(column))
+                        .map_or(&[][..], |group| &group.rows[..])
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &row)| {
+                            let entry = listing.entry_at(column, index)?;
+                            let record = &listing.records[row];
+                            Some(json!({
+                                // Each column before it has a head among
+                                // the entries, and so has its own.
+                                "row": entry - column - 1,
+                                "path": record.path.as_path().to_string_lossy(),
+                                "line": record.line,
+                                "description": super::task_list::plain(record),
+                                "selected": (list.selected.as_ref())
+                                    .is_some_and(|selected| selected.entry == entry),
+                                "held": list.held.iter().any(|hold| hold.holds(record)),
+                                "built": built.contains(&entry),
+                                "bounds": self.task_control_at(Control::Row(entry)).map(rectangle),
+                            }))
+                        })
+                        .collect();
+                    json!({
+                        "status": status.name(),
+                        "label": super::task_list::column_name(*status),
+                        "note": (filters.hide_old && status.is_finished())
+                            .then(|| format!("{} days", super::task_list::OLD_DAYS)),
+                        "count": cards.len(),
+                        "scroll": scrolls[column],
+                        "bounds": lanes.map(|lanes| rectangle(lanes.columns[column])),
+                        "cards": cards,
+                    })
+                })
+                .collect();
+            json!({
+                "columns": columns,
+                "drag": drag,
+                "ended": ended,
+                "x": x,
+                "room": frame.room,
+                "width": frame.wide,
+                "column": frame.column,
+                "min_column": super::task_list_view::MIN_COLUMN,
+            })
+        });
         json!({
+            "layout": if board.is_some() { "board" } else { "list" },
+            "board": board,
             "filters": {
                 "statuses": filters.statuses.iter().map(|status| status.name()).collect::<Vec<_>>(),
                 "owner": owner,
@@ -1061,7 +1375,7 @@ impl App {
             "open": counts.open_and_doing,
             "overdue": counts.overdue,
             "left_out": left_out,
-            "hint": super::task_list_view::HINT,
+            "hint": self.task_view_hint(),
             "empty": listing.entries.is_empty().then(|| {
                 super::task_list_view::empty_hint(
                     &filters,
@@ -1078,7 +1392,7 @@ impl App {
                     "text": describe.text,
                     "composing": describe.composing,
                     "bounds": entry
-                        .and_then(|entry| list.drawn(Control::Cell(entry, Cell::Description)))
+                        .and_then(|entry| self.task_control_at(Control::Cell(entry, Cell::Description)))
                         .map(rectangle),
                 })
             }),

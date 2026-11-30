@@ -1,11 +1,13 @@
 //! What the task view lists: its listing, built from the task index for
 //! the view's scope, its filters, `tasks-me` and today, again after any
-//! message that changes one of those.
+//! message that changes one of those. The filters' layout says which
+//! listing: the list's groups, or the board's columns, which read neither
+//! the status chips nor the grouping the list keeps.
 
 use iced::Task;
 use wren_core::model::ItemRef;
 use wren_core::tasks::TaskRecord;
-use wren_core::tasks_file::TaskFilters;
+use wren_core::tasks_file::{Layout, TaskFilters};
 
 use super::{Built, Control, Selected, LIST};
 use crate::app::task_list::{self, Entry, Listing, RowKey, ROW_HEIGHT};
@@ -56,6 +58,14 @@ impl App {
     /// while the view has the keyboard. After every message, with tasks on.
     /// Returns the scroll that keeps the list's widget where the list is.
     pub(in crate::app) fn sync_task_list(&mut self) -> Task<Message> {
+        let task = self.sync_listing();
+        // A card the pointer holds is held only while the board can
+        // still be dragged on, whatever the message was.
+        self.keep_card_drag();
+        task
+    }
+
+    fn sync_listing(&mut self) -> Task<Message> {
         let Some(scope) = self.task_view().cloned() else {
             self.task_list.menu = None;
             self.task_list.focus = None;
@@ -113,9 +123,13 @@ impl App {
             held: self.task_list.held.clone(),
         };
         if self.task_list.built.as_ref() == Some(&built) {
-            // Asked for nothing that moves a row: nothing to keep in sight.
+            // Asked for nothing that moves a row: nothing to keep in sight,
+            // but for a board whose first frame has just measured its room.
             self.task_list.reveal = false;
-            return Task::none();
+            return match built.filters.layout {
+                Layout::Board => self.reveal_awaited(),
+                Layout::List => Task::none(),
+            };
         }
         let new_scope = self
             .task_list
@@ -133,28 +147,41 @@ impl App {
             let title = titles.get(&record.note).map_or("", String::as_str);
             task_list::note_place(&record.path, title)
         };
-        let listing = Listing::build_holding(
-            records,
-            &built.filters,
-            &built.me,
-            built.today,
-            &place,
-            &built.held,
-        );
+        let board = built.filters.layout == Layout::Board;
+        let listing = if board {
+            Listing::build_board(records, &built.filters, &built.me, built.today, &built.held)
+        } else {
+            Listing::build_holding(
+                records,
+                &built.filters,
+                &built.me,
+                built.today,
+                &place,
+                &built.held,
+            )
+        };
         let footer = self.task_list_counts(&built.scope);
         let height = self.list_height();
-        let list = &mut self.task_list;
-        let before = std::mem::replace(&mut list.listing, listing);
-        // Asked by the user, a selected row that was in sight is kept in
-        // sight wherever the rebuild puts it, so a key acts on a row the
-        // user can see.
         let in_sight = |tops: &[f32], entry: usize, scroll: f32| {
             tops.get(entry)
                 .is_some_and(|&top| top >= scroll && top + ROW_HEIGHT <= scroll + height)
         };
-        let seen = std::mem::take(&mut list.reveal)
-            && (list.selected.as_ref())
-                .is_some_and(|selected| in_sight(&before.tops, selected.entry, list.scroll));
+        // A selected row that was in sight is kept in sight wherever the
+        // rebuild puts it, so a key acts on a row the user can see: in the
+        // list when the user asked the rows to move, and on the board
+        // always, where a write moves a card to another column at once.
+        let was_board = self.task_list.layout() == Layout::Board;
+        let asked = std::mem::take(&mut self.task_list.reveal);
+        let seen = (self.task_list.selected.as_ref()).is_some_and(|selected| {
+            if was_board {
+                self.card_in_sight(selected.entry)
+            } else {
+                let list = &self.task_list;
+                asked && in_sight(&list.listing.tops, selected.entry, list.scroll)
+            }
+        });
+        let list = &mut self.task_list;
+        let before = std::mem::replace(&mut list.listing, listing);
         list.titles = titles;
         list.footer = footer;
         list.generation += 1;
@@ -170,15 +197,26 @@ impl App {
         let scroll = list
             .scroll
             .min((list.listing.height() - list.height.unwrap_or(0.0)).max(0.0));
-        // An edit follows its row, and ends when the list no longer shows it.
-        self.follow_describe(&before.records, scroll);
+        // An edit follows its row, and ends when the listing no longer has
+        // it; in the list, also when the list, staying where it was, no
+        // longer builds it.
+        self.follow_describe(&before.records);
+        if !board {
+            self.end_unbuilt_describe(scroll);
+        }
         let list = &mut self.task_list;
         let previous = list.selected.take();
         let entry = previous
             .as_ref()
-            .and_then(|selected| list.listing.find(&selected.key, Some(&selected.group)))
+            .and_then(|selected| {
+                // The selection follows its task, never a twin that reads
+                // the same: the next key is for the task it shows.
+                let now = task_list::trace(&selected.key, &before.records, &list.listing.records)?;
+                (list.listing).locate(&RowKey::of(now), Some(&selected.group))
+            })
             .or_else(|| {
-                // Gone: the row now at its place, or the last.
+                // Gone, or lost among twins: the row now at its place, or
+                // the last.
                 let at = previous.as_ref()?.entry;
                 let rows: Vec<usize> = list.listing.rows().collect();
                 rows.iter()
@@ -195,9 +233,54 @@ impl App {
                 Control::Source(_) | Control::Row(_) | Control::Cell(..)
             )
         });
-        if let Some(entry) =
-            entry.filter(|&entry| seen && !in_sight(&list.listing.tops, entry, scroll))
-        {
+        let placed = self.place_rebuilt(entry, seen, scroll, new_scope, was_board);
+        // An edit that goes on has the keyboard: its row or card may have
+        // moved to widgets that never had it.
+        match self.task_list.describe {
+            Some(_) => Task::batch([placed, crate::app::task_describe::refocus()]),
+            None => placed,
+        }
+    }
+
+    /// Put the view where it shows the listing just built: the scrolls
+    /// that keep each scroller where the view is, and bring the selection
+    /// at `entry` into sight when it was (`seen`). `scroll` is where the
+    /// list stays.
+    fn place_rebuilt(
+        &mut self,
+        entry: Option<usize>,
+        seen: bool,
+        scroll: f32,
+        new_scope: bool,
+        was_board: bool,
+    ) -> Task<Message> {
+        if self.task_list.layout() == Layout::Board {
+            // The columns stay where they were, or start afresh with
+            // another scope or when the board has just come to show.
+            let fresh = new_scope || !was_board;
+            let settled = self.settle_columns(fresh);
+            let revealed = match entry.filter(|&entry| seen && !self.card_in_sight(entry)) {
+                Some(entry) => self.reveal_card(entry),
+                None => Task::none(),
+            };
+            // A board that has just come to show is measured by its first
+            // frame, which may not be the room this was worked out for:
+            // the selection is brought into sight again from that frame.
+            if fresh {
+                self.task_list.board.await_frame(seen);
+            }
+            // An edit whose card the settled board does not build ends.
+            self.end_unbuilt_describe(0.0);
+            // A card the pointer holds follows its task into the listing
+            // just built, where the board now stands, or is let go.
+            self.follow_card_drag(new_scope);
+            return Task::batch([settled, revealed]);
+        }
+        let height = self.list_height();
+        let list = &mut self.task_list;
+        let in_sight = (entry.and_then(|entry| list.listing.tops.get(entry)))
+            .is_some_and(|&top| top >= scroll && top + ROW_HEIGHT <= scroll + height);
+        if let Some(entry) = entry.filter(|_| seen && !in_sight) {
             list.scroll = scroll;
             return self.select_entry(entry);
         }

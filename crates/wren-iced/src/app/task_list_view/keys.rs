@@ -1,11 +1,14 @@
 //! The task view's keys, as any layout of it reads them: the batch gate,
 //! the app's shortcuts run in place, a held key's repeats, the menu over
-//! the view, and Tab and the arrows over the controls. The list's own
-//! keys, which move its selection, are in [`super::list`].
+//! the view, Tab and the arrows over the controls, and `B`, which flips
+//! the layout while the list or the board has the keyboard. The list's own
+//! keys, which move its selection, are in [`super::list`], the board's,
+//! which move its selection and its cards, in [`super::board_keys`].
 
 use iced::keyboard::key::Named;
 use iced::keyboard::Key;
 use iced::Task;
+use wren_core::tasks_file::{Layout, TaskFilters};
 
 use super::copies::AppCopy;
 use super::Control;
@@ -14,32 +17,53 @@ use crate::app::task_list;
 use crate::app::{App, Message};
 use crate::list_keys::{ListKey, Press};
 
-impl App {
-    /// The slots Tab walks, in order.
-    fn task_view_slots(&self) -> Vec<Option<Control>> {
-        let filters = self
-            .task_list
-            .built
-            .as_ref()
-            .map(|built| built.filters.clone())
-            .unwrap_or_default();
-        let mut slots = vec![Some(Control::Scope)];
+/// The slots Tab walks, in order, with `filters` drawn: the controls in
+/// the order they stand, then the body (`None`). A control the layout does
+/// not draw is no slot.
+pub(super) fn task_view_slots(filters: &TaskFilters) -> Vec<Option<Control>> {
+    let list = filters.layout == Layout::List;
+    let mut slots = vec![Some(Control::Scope), Some(Control::Layout)];
+    if list {
         slots.extend((0..task_list::CHIPS.len()).map(|chip| Some(Control::Chip(chip))));
         if !filters.statuses.is_empty() {
             slots.push(Some(Control::ShowAll));
         }
-        slots.extend(
-            [
-                Control::Owner,
-                Control::GroupBy,
-                Control::Due,
-                Control::Priority,
-                Control::HideOld,
-            ]
-            .map(Some),
-        );
-        slots.push(None);
-        slots
+    }
+    slots.push(Some(Control::Owner));
+    if list {
+        slots.push(Some(Control::GroupBy));
+    }
+    slots.extend([Control::Due, Control::Priority, Control::HideOld].map(Some));
+    slots.push(None);
+    slots
+}
+
+/// Whether `press` is `B`, the view's layout switch: a letter, Shift or
+/// not, as the row's letters are read.
+fn is_layout_key(press: &Press) -> bool {
+    press
+        .key
+        .to_latin(press.physical)
+        .map(|key| key.to_ascii_lowercase())
+        == Some('b')
+}
+
+impl App {
+    /// Whether the layout the view's filters now give draws `control`.
+    pub(super) fn control_shown(&self, control: Control) -> bool {
+        let filters = self
+            .task_view()
+            .map(|scope| self.task_filters(scope))
+            .unwrap_or_default();
+        task_view_slots(&filters).contains(&Some(control))
+    }
+
+    /// The slots Tab walks, in order, for the view as built.
+    fn task_view_slots(&self) -> Vec<Option<Control>> {
+        let filters = (self.task_list.built.as_ref())
+            .map(|built| built.filters.clone())
+            .unwrap_or_default();
+        task_view_slots(&filters)
     }
 
     /// Tab (`step` 1) or Shift+Tab (-1); `controls` keeps to the controls,
@@ -86,10 +110,23 @@ impl App {
         if let Some(copy) = &copy {
             self.task_list.copies.push(copy.clone());
         }
+        // Escape puts down a card the pointer holds (item 12.4) and does
+        // nothing else, whatever came before it in its batch: the press
+        // that took the card up is one of those. The batch stays stopped,
+        // and the copy just recorded is the one credit spent.
+        if copy == Some(AppCopy::Escape) && self.card_drag_escape() {
+            self.task_list.stopped = true;
+            return Task::none();
+        }
         // Typed after something opened or was pressed in its batch, or
         // after the view lost the keyboard (the note it opened has it):
         // dropped.
         if self.task_list.stopped || key.after_press || !self.task_view_has_keys() {
+            return Task::none();
+        }
+        // No other key acts while a card is dragged; one held but not
+        // yet dragged is let go, and the key acts.
+        if self.card_drag_key() {
             return Task::none();
         }
         // A held key's repeats toggle nothing and open nothing: a write or
@@ -159,9 +196,10 @@ impl App {
     }
 
     /// Whether a repeat of `press`, whose copy for the app is `copy`, does
-    /// nothing: Space, Enter, the toggle and undo chords, + and -, and
-    /// every key that opens something (S, P, D, E, F2, ↓ on a control with
-    /// a menu), and on an open menu all but its arrows.
+    /// nothing: Space, Enter, the toggle, undo and board chords, + and -,
+    /// ⇧← and ⇧→ on the board, every key that opens something (S, P, D, E,
+    /// F2, ↓ on a control with a menu), and on an open menu all but its
+    /// arrows.
     fn ignores_repeat(&self, press: &Press, copy: Option<&AppCopy>) -> bool {
         use crate::app::task_rows::RowAct;
         match copy {
@@ -170,7 +208,7 @@ impl App {
                 crate::app::task_describe::is_describe_key(accel)
                     || matches!(
                         self.preferences.keymap.action(accel),
-                        Some("markdown.toggle_task" | "edit.undo")
+                        Some("markdown.toggle_task" | "edit.undo" | "tasks.toggle_board")
                     )
             }
             None if self.task_list.menu.is_some() => !matches!(
@@ -179,6 +217,7 @@ impl App {
             ),
             None => {
                 matches!(press.key, Key::Named(Named::Enter | Named::Space))
+                    || is_layout_key(press)
                     || matches!(
                         RowAct::of(press),
                         Some(
@@ -192,6 +231,8 @@ impl App {
                     )
                     || (press.key == Key::Named(Named::ArrowDown)
                         && self.task_list.focus.is_some_and(Control::opens_menu))
+                    || (self.task_list.focus.is_none()
+                        && super::board_keys::card_move(press).is_some())
             }
         }
     }
@@ -235,7 +276,18 @@ impl App {
                 _ => (Task::none(), false),
             };
         }
-        self.list_press(press)
+        // B flips the layout, read wherever the body has the keyboard; a
+        // switch stops the rest of its batch itself (`change_layout`).
+        if is_layout_key(press) {
+            let task = self
+                .change_layout(Layout::other)
+                .map_or_else(Task::none, |outcome| outcome.task);
+            return (task, false);
+        }
+        match self.task_list.layout() {
+            Layout::List => self.list_press(press),
+            Layout::Board => self.board_press(press),
+        }
     }
 
     /// Escape's step for a control: the keyboard goes back to the list.
@@ -254,7 +306,12 @@ mod tests {
         let (_directory, mut app) = fixture();
         batch(&mut app, &[named(Named::Tab)]);
         assert_eq!(app.task_list.focus, Some(Control::Scope));
-        batch(&mut app, &[named(Named::Tab), named(Named::Tab)]);
+        // The List | Board switch stands between the scope chip and the
+        // status chips (item 12.1).
+        batch(
+            &mut app,
+            &[named(Named::Tab), named(Named::Tab), named(Named::Tab)],
+        );
         assert_eq!(app.task_list.focus, Some(Control::Chip(1)));
         // Space presses a chip, and the keyboard stays on it.
         batch(&mut app, &[named(Named::Space)]);
