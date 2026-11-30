@@ -259,7 +259,9 @@ pub(super) fn lines(
         let (mut used, mut end) = (0.0, start);
         for (index, cluster) in text[start..].grapheme_indices(true) {
             let wide = advance(cluster);
-            if used + wide > room && end > start {
+            // With no room for even one cluster beside the "…", the line
+            // is the "…" alone.
+            if used + wide > room {
                 break;
             }
             used += wide;
@@ -733,10 +735,17 @@ mod tests {
         // space.
         let (lines, more) = fixed("one two a b c d e f", 50.0);
         assert_eq!((lines[2].as_str(), more), ("b c", true));
+        // Room for no character beside the "…": the last line is the "…"
+        // alone.
         let (lines, more) = fixed("a b c wxyz", 10.0);
         assert_eq!(
             (lines, more),
-            (vec!["a".into(), "b".into(), "c".into()], true)
+            (vec!["a".into(), "b".into(), String::new()], true)
+        );
+        let (lines, more) = fixed("a b c wxyz", 15.0);
+        assert_eq!(
+            (lines, more),
+            (vec!["a".into(), "b".into(), String::new()], true)
         );
     }
 

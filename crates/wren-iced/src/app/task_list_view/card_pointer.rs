@@ -963,11 +963,11 @@ mod tests {
         let (directory, mut app) = board();
         let before = on_disk(&directory, STANDUP);
         press_card(&mut app, "Order badges");
-        batch(&mut app, &[letter("+")]);
+        // `-` lowers the highest priority, so the key that lets the card
+        // go is seen to act in the same batch.
+        batch(&mut app, &[letter("-")]);
         assert!(held(&app).is_none());
         assert_eq!(ended(&app), Some(End::Taken));
-        // Highest already: `+` changes nothing, but `-` does.
-        batch(&mut app, &[letter("-")]);
         assert_eq!(
             on_disk(&directory, STANDUP),
             before.replace(BADGES, "- [ ] Order badges \u{23eb}")

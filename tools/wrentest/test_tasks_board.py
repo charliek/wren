@@ -510,6 +510,11 @@ def test_a_narrow_board_scrolls_sideways(tmp_path: Path, engine: str) -> None:
                 app.client.call("tasks.view", {"scroll": {"column": column, "y": 0}})
         with pytest.raises(RemoteError, match="scroll needs"):
             app.client.call("tasks.view", {"scroll": {"column": 1}})
+        # A field present is a number, or the request is refused before
+        # either form is read.
+        for scroll in ({"x": 10, "y": "typo"}, {"x": "10"}, {"column": 1, "y": None}):
+            with pytest.raises(RemoteError, match="must be a number"):
+                app.client.call("tasks.view", {"scroll": scroll})
         column = app.client.call("tasks.view", {"scroll": {"column": 1, "y": 500}, "list": True})[
             "list"]["board"]["columns"][1]
         assert column["scroll"] == 0, "Doing's one card fits: nowhere to scroll to"
@@ -683,6 +688,12 @@ def test_a_card_dragged_to_another_column_moves_with_a_message_and_undo(
         assert drag(app, move={"column": 0})["board"]["drag"]["target"] is None
         assert standup(root) == before and notice(app) is None
         listing = drag(app, move={"column": 1})
+        # A release that is neither true nor a place lets nothing go.
+        for release in (False, 1, "yes"):
+            with pytest.raises(RemoteError, match="release must be true or a place"):
+                drag(app, release=release)
+        assert state(app)["board"]["drag"]["target"] == 1
+        assert standup(root) == before
         # Dropped: one write, the message with Undo, the card in Doing at
         # once and still selected.
         listing = drag(app, release=True)
@@ -702,6 +713,12 @@ def test_a_card_dragged_to_another_column_moves_with_a_message_and_undo(
         # A whole drag in one request: to Done, with its stamp, then to
         # Cancelled, then back to Open, each one write.
         row = card(listing, "Order badges")["row"]
+        # A whole drag takes 1 to 64 steps, and is refused before its press
+        # with any other count.
+        for steps in (0, 65, 1_000_000_000, "6"):
+            with pytest.raises(RemoteError, match="steps must be 1 to 64"):
+                drag(app, **{"from": row, "to": 2, "steps": steps})
+        assert state(app)["board"]["drag"] is None and standup(root) == before
         listing = drag(app, **{"from": row, "to": 2, "steps": 6})
         assert listing["board"]["ended"] == "drop"
         written(root, before.replace(BADGES, "- [x] Order badges 🔺 ✅ 2026-11-19"))

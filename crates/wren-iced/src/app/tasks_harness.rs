@@ -41,9 +41,12 @@
 //! `{"tasks": false}` and does nothing:
 //! `{"write": {"path", "line", "expect"?, "twinned"?, "change"}}` changes
 //! the task on that line of the note (`expect` is the line a row holds, for
-//! a row out of date, and `twinned` whether it was listed beside a twin;
-//! without `expect`, the task the index has there, twinned as the index
-//! lists it), where `change` is
+//! a row out of date, and `twinned` whether it was listed beside a twin,
+//! with the print of the note's tasks as the index lists them when the
+//! request runs, not as they were when a row listed them: a replay after
+//! the index changed is not a stale twinned target; without `expect`, the
+//! task the index has there, twinned as the index lists it), where
+//! `change` is
 //! `"toggle"`, `"cycle"`, `"raise"`, `"lower"`, or an object with one of
 //! `status`, `due`, `priority`, `add_owner`, `remove_owner`,
 //! `description`, or `line` (the whole line); `{"hide": {"path",
@@ -92,13 +95,14 @@
 //! pointer there, and `{"move": {"column": n}}` to the middle of the part
 //! of the nth column in the pane (`y` may place it). `{"release": true}`
 //! lets go where the pointer is, and `{"release": {…}}` at a place named
-//! as a move's. `{"leave": true}` takes the pointer out of the window,
-//! `{"blur": true}` the keyboard from the window, `{"interrupt": true}`
-//! presses another button with the first still down, and `{"tick": ms}`
-//! scrolls the board as that long near a side of the pane does. `{"from":
-//! row, "to": column, "steps": n}` is a whole drag: a press, `n` moves
-//! (four when not given) and the release. The board then reports `drag`,
-//! the card held (`null` with none: its `row`, `dragging`, `from`,
+//! as a move's; any other value is refused, nothing let go. `{"leave":
+//! true}` takes the pointer out of the window, `{"blur": true}` the
+//! keyboard from the window, `{"interrupt": true}` presses another button
+//! with the first still down, and `{"tick": ms}` scrolls the board as that
+//! long near a side of the pane does. `{"from": row, "to": column,
+//! "steps": n}` is a whole drag: a press, `n` moves (1 to 64, four when
+//! not given) and the release. The board then reports `drag`, the card
+//! held (`null` with none: its `row`, `dragging`, `from`,
 //! `target`, `at` and `ghost`), `ended`, how the last one was let go, and
 //! each column's `bounds`.
 //!
@@ -215,7 +219,14 @@ impl App {
                     {
                         return Err("The board is not showing".into());
                     }
-                    let number = |name: &str| scroll.get(name).and_then(Value::as_f64);
+                    // A field present is a number, whichever form it is
+                    // then read as.
+                    let number = |name: &str| match scroll.get(name) {
+                        None => Ok(None),
+                        Some(value) => (value.as_f64().map(Some))
+                            .ok_or_else(|| format!("scroll's {name} must be a number")),
+                    };
+                    let (x, y) = (number("x")?, number("y")?);
                     let column = match scroll.get("column") {
                         None => None,
                         Some(column) => Some(
@@ -225,7 +236,7 @@ impl App {
                                 .ok_or("scroll's column must be 0, 1, 2 or 3")?,
                         ),
                     };
-                    let task = match (number("x"), column, number("y")) {
+                    let task = match (x, column, y) {
                         (Some(x), None, None) => self.scroll_board(None, x as f32),
                         (None, Some(column), Some(y)) => self.scroll_board(Some(column), y as f32),
                         _ => return Err("scroll needs x, or column (0 to 3) and y".into()),
@@ -1114,10 +1125,10 @@ impl App {
             return Ok(pointer(self, Pointer::Moved { at, board }));
         }
         if let Some(of) = drag.get("release") {
-            let at = if of.is_object() {
-                place(self, of)?
-            } else {
-                last(self)
+            let at = match of {
+                Value::Bool(true) => last(self),
+                Value::Object(_) => place(self, of)?,
+                _ => return Err("release must be true or a place".into()),
             };
             return Ok(pointer(
                 self,
@@ -1142,9 +1153,12 @@ impl App {
         if drag.get("from").is_some() {
             let entry = row(self, drag, "from")?;
             let to = place(self, &json!({"column": drag.get("to")}))?;
-            let steps = (drag.get("steps").and_then(Value::as_u64))
-                .unwrap_or(4)
-                .max(1);
+            let steps = match drag.get("steps") {
+                None => 4,
+                Some(steps) => (steps.as_u64())
+                    .filter(|steps| (1..=64).contains(steps))
+                    .ok_or("steps must be 1 to 64")?,
+            };
             let mut tasks = vec![press(self, entry, None)?];
             let from = last(self);
             for step in 1..=steps {

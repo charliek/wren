@@ -422,10 +422,14 @@ impl App {
         self.task_list.board.put.0[column] = wanted;
         let x = self.task_list.board.x.clamp(0.0, frame.reach());
         let (left, right) = frame.lane(column);
-        let wanted = if left - PAD < x {
-            left - PAD
-        } else if right + PAD > x + frame.room {
-            right + PAD - frame.room
+        // The space either side only when it fits too: a pane with room
+        // for the column alone shows it whole, and a second reveal keeps it.
+        let fits = |pad: f32| right - left + 2.0 * pad <= frame.room;
+        let pad = if fits(0.0) && !fits(PAD) { 0.0 } else { PAD };
+        let wanted = if left - pad < x {
+            left - pad
+        } else if right + pad > x + frame.room {
+            right + pad - frame.room
         } else {
             x
         }
@@ -1144,6 +1148,25 @@ mod tests {
         assert_eq!(layout(&app), Layout::Board);
     }
 
+    /// A held shortcut for `tasks.toggle_board` switches once, as a held
+    /// `B` does: its repeats, each in a batch of its own, do nothing.
+    #[test]
+    fn a_held_board_shortcut_switches_once() {
+        let (_directory, mut app) = fixture_with("keybind = mod+j = tasks.toggle_board\n", None);
+        let toggle = chord(&app, "tasks.toggle_board", "j");
+        batch(&mut app, std::slice::from_ref(&toggle));
+        assert_eq!(layout(&app), Layout::Board);
+        let held = Press {
+            repeat: true,
+            ..toggle
+        };
+        for _ in 0..3 {
+            batch(&mut app, std::slice::from_ref(&held));
+            assert_eq!(layout(&app), Layout::Board);
+        }
+        assert!(app.task_list.copies.is_empty(), "the repeats' copies spent");
+    }
+
     /// Ring 2's review, finding 7: a switch refused (a `tasks.toml` of a
     /// later schema is read-only) changes nothing of the view: the rows
     /// held stay where they stood, and an edit in place goes on.
@@ -1165,6 +1188,14 @@ mod tests {
         let _ = app.update(Message::Tick);
         assert_eq!(layout(&app), Layout::List);
         assert!(app.task_list.describe.is_some(), "the edit goes on");
+        assert!(!app.task_list.held.is_empty());
+        // A click on the Board segment, refused, and on the List segment
+        // pressed, keep the edit too.
+        for layout_clicked in [Layout::Board, Layout::List] {
+            click(&mut app, Click::Layout(layout_clicked));
+            assert_eq!(layout(&app), Layout::List);
+            assert!(app.task_list.describe.is_some(), "{layout_clicked:?}");
+        }
         assert!(!app.task_list.held.is_empty());
         assert_eq!(tasks_toml(&directory), file);
     }
@@ -1753,6 +1784,28 @@ mod tests {
         let _ = app.update(Message::Tick);
         control(&mut app, Control::HideOld);
         assert_eq!(app.task_list.board.x, 0.0);
+    }
+
+    /// In a pane with room for a column but not the space either side of
+    /// it, a reveal shows the whole column, and a second keeps it there.
+    #[test]
+    fn a_column_that_fits_without_its_margins_shows_whole() {
+        let (_directory, mut app) = board();
+        room(&mut app, 210.0, 600.0);
+        let doing = "Review the budget @sam";
+        let card = entry(&app, doing);
+        assert!(!app.card_in_sight(card));
+        pick(&mut app, doing);
+        assert!(app.card_in_sight(card));
+        let x = app.task_list.board.x;
+        assert_eq!(
+            x,
+            super::PAD + 2.0 * MIN_COLUMN + super::GAP - 210.0,
+            "to its right edge"
+        );
+        let _ = app.reveal_card(card);
+        assert_eq!(app.task_list.board.x, x, "a second reveal keeps it");
+        assert!(app.card_in_sight(card));
     }
 
     /// An empty column is still a column, and the view of a board with

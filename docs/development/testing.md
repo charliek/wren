@@ -444,7 +444,7 @@ the pane as `surface` (`text`, `board`, `raw` or `tasks`), and its
 With `"list": true` the answer also reports `layout` (`"list"` or `"board"`)
 and `board`, `null` on the list. On the board, `board` holds `columns`
 (each with `status`, `label`, `note`, `count`, `scroll` and its
-`cards`: `row, `path`, `line`, `description`, `selected`, `held`, `built` and
+`cards`: `row`, `path`, `line`, `description`, `selected`, `held`, `built` and
 `bounds`) and `x`, `room`, `width`, `column` and `min_column`: the board's
 sideways scroll, the room it has, the width it needs, one column's width
 and the least column width. `rows` are the cards, column by column, so a row's clicks and keys
@@ -455,7 +455,8 @@ the switch and `{"click": {"control": "layout"}}` presses it.
 card's drag: `{"press": {"row": n}}` (or with `x` and `y`), `{"move": {"x",
 "y"}}` or `{"move": {"column": n}}`, `{"release": true}`, `{"leave": true}`,
 `{"blur": true}`, `{"interrupt": true}`, `{"tick": ms}`, or `{"from": row,
-"to": column, "steps": n}` for a whole drag. The board then reports `drag`
+"to": column, "steps": n}` for a whole drag (`n` from 1 to 64, four
+when not given). The board then reports `drag`
 (the card held, with `dragging`, `from`, `target`, `at` and `ghost`) and
 `ended`, how the last drag was let go.
 

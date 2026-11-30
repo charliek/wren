@@ -529,13 +529,6 @@ impl App {
         TaskWrite { result, gateway }
     }
 
-    /// Refuse a row's change before anything is read or written, as a row
-    /// whose task changed is refused: what asked for it could not say
-    /// which task it was for.
-    pub(super) fn refuse_row_as_changed(&mut self) -> TaskWrite<RowWrite> {
-        self.task_write_refused(Refusal::stale(task_write::CHANGED))
-    }
-
     fn task_write_refused<T>(&mut self, refusal: Refusal) -> TaskWrite<T> {
         self.banner = Some(refusal.message.clone());
         self.banner_kind = super::workspace::WarningKind::General;

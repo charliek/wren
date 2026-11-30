@@ -285,16 +285,7 @@ impl App {
         change: Change,
         what: What,
     ) -> TaskWrite<RowWrite> {
-        let Some(target) = self.as_listed(target) else {
-            // Lost among twins in the list shown: no line is its own.
-            let refused = self.refuse_row_as_changed();
-            if let Err(refusal) = &refused.result {
-                self.task_list.stopped = true;
-                self.refused_in_view(refusal);
-            }
-            return refused;
-        };
-        let target = &target;
+        let target = &self.as_listed(target);
         // The task as the list shown has it: its line there, and the text
         // read on that line.
         let listed = self.listed_line(target);
@@ -453,22 +444,28 @@ impl App {
     /// its text) could reach that twin. Its task standing on its line in
     /// the list shown, it is written as listed there: on its own line, in
     /// its note as the list read it. With tasks that read as it does in
-    /// the list shown and none of them on its line, it is lost among them:
-    /// `None`, and nothing is written (the lone task's rule would take
-    /// whichever of them an edit outside then left alone). Any other
-    /// target is as it was.
-    fn as_listed(&self, target: &RowTarget) -> Option<RowTarget> {
+    /// the list shown and none of them on its line, it is lost among them
+    /// (the lone task's rule would take whichever of them an edit outside
+    /// then left alone): it is given its note's print as the list read it,
+    /// which no line of the note matches, so the write is refused as one
+    /// whose task changed is, the note read again. Any other target is as
+    /// it was.
+    fn as_listed(&self, target: &RowTarget) -> RowTarget {
         if target.twinned.is_some() {
-            return Some(target.clone());
+            return target.clone();
         }
         let records = &self.task_list.listing.records;
         let found = alike(records, reading(target.note, target.line, &target.expect));
         if found.len() < 2 {
-            return Some(target.clone());
+            return target.clone();
         }
-        (found.iter())
-            .find(|record| record.line == target.line)
-            .map(|own| RowTarget::listed(own, records))
+        match found.iter().find(|record| record.line == target.line) {
+            Some(own) => RowTarget::listed(own, records),
+            None => RowTarget {
+                twinned: Some(super::task_target::listed_print(target.note, records)),
+                ..target.clone()
+            },
+        }
     }
 
     /// The line the list as shown has the task `target` on, with the
@@ -1752,6 +1749,14 @@ mod tests {
             assert_eq!(notice(&app).as_deref(), Some(CHANGED));
             assert_eq!(app.banner, None, "said once, in the message");
             assert!(!app.can_undo_task_write());
+            // As the message says, the list was refreshed: it shows the
+            // note as it is now, though no poll has read it since.
+            let listed = if renamed {
+                ["Order brunch", "Order lunch"]
+            } else {
+                ["Order lunch", "Order lunch"]
+            };
+            assert_eq!(rows_in(&app, "B"), listed, "renamed: {renamed}");
         }
     }
 

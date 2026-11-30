@@ -222,8 +222,12 @@ impl App {
             }
         }
         // A click anywhere in the view ends an edit in place, writing
-        // nothing, before it does what it does.
-        self.task_list.describe = None;
+        // nothing, before it does what it does; but a layout switch ends
+        // it only when it switches, so a refused one, or a click on the
+        // segment pressed, keeps the edit (as the command does).
+        if !matches!(click, Click::Layout(_)) {
+            self.task_list.describe = None;
+        }
         match click {
             Click::Select { generation, entry } => {
                 if !current(self, generation, entry) {

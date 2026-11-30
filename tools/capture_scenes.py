@@ -643,17 +643,36 @@ def task_layout_scenes(client, shot_here) -> None:
     assert [column["count"] for column in state["board"]["columns"]] == [7, 1, 3, 1]
     press("r")
     client.call("command.run", {"id": "view.collapse_columns"})
-    wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
-    state = view()
-    board = state["board"]
-    assert board["column"] == board["min_column"] and board["x"] == 0, board
-    shot_here("task-board-narrow")
-    # A card of the last column selected brings its column into sight.
-    state = view(click={"row": card(state, "Cancel the vendor call")["row"]})
-    assert state["board"]["x"] == board["width"] - board["room"], state["board"]
-    wait_for(lambda: card(view(), "Cancel the vendor call")["bounds"] is not None,
-             timeout=5, description="the last column drawn")
-    shot_here("task-board-narrow-scrolled")
+    # The columns back leave the pane narrower than four columns in the
+    # default window. In a wider one the browser columns are widened to
+    # their widest for these two shots and put back after; a window too
+    # wide for even that skips them.
+    widths = client.call("navigation.get")["preferred_widths"]
+    narrow = True
+    try:
+        wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
+    except TimeoutError:
+        for pane, widest in (("sections", 360), ("groups", 400), ("notes", 480)):
+            client.call("view.width", {"pane": pane, "width": widest})
+        try:
+            wait_for(lambda: not fits(), timeout=5, description="the board wider than its pane")
+        except TimeoutError:
+            print("note: the window is too wide for a narrow board; its two scenes are skipped",
+                  file=sys.stderr)
+            narrow = False
+    if narrow:
+        state = view()
+        board = state["board"]
+        assert board["column"] == board["min_column"] and board["x"] == 0, board
+        shot_here("task-board-narrow")
+        # A card of the last column selected brings its column into sight.
+        state = view(click={"row": card(state, "Cancel the vendor call")["row"]})
+        assert state["board"]["x"] == board["width"] - board["room"], state["board"]
+        wait_for(lambda: card(view(), "Cancel the vendor call")["bounds"] is not None,
+                 timeout=5, description="the last column drawn")
+        shot_here("task-board-narrow-scrolled")
+    for pane, width in widths.items():
+        client.call("view.width", {"pane": pane, "width": width})
     assert press("b")["layout"] == "list"
 
 

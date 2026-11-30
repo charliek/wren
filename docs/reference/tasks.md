@@ -420,7 +420,7 @@ controls; ↵ or Space presses a control and ↓ opens a menu control's menu.
 | Key | Does |
 |---|---|
 | ↑ ↓ or `k` `j` | Select the previous or next row. PgUp, PgDn, Home and End move further. |
-| ↵ | Open the note at the row's line: the task is looked for at that line, then as the one line of the note that reads the same, even when another task reads the same (writes are stricter, under [Writing to notes](#writing-to-notes)). If the task is not there, the note opens and a message says "This task changed since the list was built; the note is open". Back returns to the view, also when that note was already under it. |
+| ↵ | Open the note at the row's line. The task is looked for on that line first, and found there while the line still reads as the task, even when another task of the note reads the same. Only when that line has changed does Wren look elsewhere in the note, and then only for a single line that reads the same (writes are stricter, under [Writing to notes](#writing-to-notes)). With no such line, or more than one, the note opens without moving to a task and a message says "This task changed since the list was built; the note is open". Back returns to the view, also when that note was already under it. |
 | Space, ⌘↵ / Mod+Enter | Toggle the task done, or back to open, as in the editor. ⌘↵ is the key of **Toggle a task**, so it follows a rebinding. |
 | `s` | Status menu. |
 | `d` | The calendar, to set or clear the due date. |
@@ -615,9 +615,11 @@ example "Done · wrote line 12 of Work/Planning/Roadmap.md", with **Undo**.
 It stays six seconds and the next message replaces it. A refusal is said in
 the message, with no Undo. Undo, from the message or from ⌘Z / Mod+Z, puts
 the line back through the same path and with the same check: if the task
-has changed since, it is refused and forgotten, and when another task of
-its note read the same, so are the older undos of that note's task lines,
-which could no longer be told apart. Every undo of a task write
+has changed since, it is refused and forgotten, and when the write left
+another task of its note reading the same, so are the older undos of that
+note's task lines, which could no longer be told apart. Whether a write
+left such a twin is recorded when the write is made, and not asked again
+when it is undone. Every undo of a task write
 says what it undid and where ("Undone: Done · wrote line 3 of
 Work/Tasks/B.md"), and a refused one says "Nothing undone:" and why; undoing a
 group exclusion or the counts toggle shows no message. Undo is Wren's own stack of

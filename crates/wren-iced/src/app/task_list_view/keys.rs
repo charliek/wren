@@ -196,9 +196,10 @@ impl App {
     }
 
     /// Whether a repeat of `press`, whose copy for the app is `copy`, does
-    /// nothing: Space, Enter, the toggle and undo chords, + and -, ⇧← and
-    /// ⇧→ on the board, every key that opens something (S, P, D, E, F2, ↓
-    /// on a control with a menu), and on an open menu all but its arrows.
+    /// nothing: Space, Enter, the toggle, undo and board chords, + and -,
+    /// ⇧← and ⇧→ on the board, every key that opens something (S, P, D, E,
+    /// F2, ↓ on a control with a menu), and on an open menu all but its
+    /// arrows.
     fn ignores_repeat(&self, press: &Press, copy: Option<&AppCopy>) -> bool {
         use crate::app::task_rows::RowAct;
         match copy {
@@ -207,7 +208,7 @@ impl App {
                 crate::app::task_describe::is_describe_key(accel)
                     || matches!(
                         self.preferences.keymap.action(accel),
-                        Some("markdown.toggle_task" | "edit.undo")
+                        Some("markdown.toggle_task" | "edit.undo" | "tasks.toggle_board")
                     )
             }
             None if self.task_list.menu.is_some() => !matches!(
