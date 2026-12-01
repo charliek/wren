@@ -13,6 +13,8 @@ version's section as its notes, and publishes to the apt repo. See
 
 ## [Unreleased]
 
+## v0.4.0 — 2026-11-30
+
 ### Added
 
 - **The task board.** The task summary view has a **List | Board** switch in
