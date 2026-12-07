@@ -35,12 +35,22 @@ WANT_PKGVER="${RELEASE_VERSION%%-*}-1"
 
 if command -v bsdtar >/dev/null 2>&1; then
   pkginfo="$(bsdtar -xOf "${PKG}" .PKGINFO)"
+  mtree="$(bsdtar -xOf "${PKG}" .MTREE | gzip -dc)"
   file_list="$(bsdtar -tf "${PKG}")"
   verbose_list="$(bsdtar -tvf "${PKG}")"
 else
   pkginfo="$(tar --zstd -xOf "${PKG}" .PKGINFO)"
+  mtree="$(tar --zstd -xOf "${PKG}" .MTREE | gzip -dc)"
   file_list="$(tar --zstd -tf "${PKG}")"
   verbose_list="$(tar --zstd -tvf "${PKG}")"
+fi
+
+# Guard against nfpm `type: tree` leaking Go's fs.ModeDir bit (mode=20000000755)
+# into .MTREE, which causes pacman to warn on every directory during install.
+if grep -E 'mode=[0-9]{5,}' <<<"${mtree}" >/dev/null; then
+  echo "error: .MTREE contains bogus directory/file mode bits:" >&2
+  grep -E 'mode=[0-9]{5,}' <<<"${mtree}" >&2
+  exit 1
 fi
 
 grep -qx 'pkgname = wren' <<<"${pkginfo}" || die ".PKGINFO missing 'pkgname = wren'"
@@ -106,7 +116,17 @@ if [ "${CLEAN_INSTALL}" = "--clean-install" ]; then
   docker run --rm -e SONAMES="${sonames}" \
     -v "${WORK}/wren.pkg.tar.zst:/tmp/wren.pkg.tar.zst:ro" archlinux:latest bash -euo pipefail -c '
       pacman -Sy --noconfirm >/dev/null
-      pacman -U --noconfirm /tmp/wren.pkg.tar.zst >/dev/null
+      rc=0
+      install_out="$(pacman -U --noconfirm /tmp/wren.pkg.tar.zst 2>&1)" || rc=$?
+      if [ "${rc}" -ne 0 ]; then
+        echo "${install_out}" >&2
+        exit "${rc}"
+      fi
+      if grep -q "warning: directory permissions differ" <<<"${install_out}"; then
+        echo "${install_out}" >&2
+        echo "error: pacman reported directory permission warnings during install" >&2
+        exit 1
+      fi
       pacman -Q wren >/dev/null
       test -x /usr/bin/wren
       cache="$(ldconfig -p)"

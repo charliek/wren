@@ -103,7 +103,8 @@ arch:
 	rm -f target/dist/wren-*.pkg.tar.zst
 	mkdir -p target/dist
 	uv run --locked --group test python tools/package.py --binary "$(RELEASE_BINARY)" --system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr
-	WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)" "$(NFPM)" pkg --packager archlinux --config packaging/nfpm.yaml --target target/dist/
+	python3 tools/arch_nfpm.py packaging/nfpm.yaml target/deb-root/usr target/arch-nfpm.yaml
+	WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)" "$(NFPM)" pkg --packager archlinux --config target/arch-nfpm.yaml --target target/dist/
 	@ls -l target/dist/wren-*.pkg.tar.zst
 
 app:
