@@ -7,7 +7,9 @@ CARGO_VERSION := $(shell sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(
 RELEASE_VERSION ?= $(CARGO_VERSION)
 RELEASE_BINARY := target/package-build/$(PACKAGE_HOST)/release/wren
 DEB_HOST_ARCH := $(shell dpkg --print-architecture 2>/dev/null)
-ARCH ?= $(DEB_HOST_ARCH)
+HOST_MACHINE := $(shell uname -m)
+HOST_LINUX_ARCH := $(if $(filter x86_64 amd64,$(HOST_MACHINE)),amd64,$(if $(filter aarch64 arm64,$(HOST_MACHINE)),arm64))
+ARCH ?= $(or $(DEB_HOST_ARCH),$(HOST_LINUX_ARCH))
 NFPM ?= nfpm
 # The Sparkle feed and key every Wren.app built here carries. Installed copies
 # poll this URL forever, so the appcast must never move (RELEASING.md).
@@ -21,7 +23,7 @@ SMOKE_TESTS ?= $(WRENTEST_DIR)
 # The display `make smoke-tasks` runs under: x11 or wayland.
 DISPLAY_BACKEND ?= x11
 
-.PHONY: help setup build run test test-python fmt fmt-check clippy check check-patches build-smoke smoke-x11 smoke-wayland smoke-tasks perf-search perf-tasks fuzz-board perf-board package package-debug release-binary deb app dmg icons
+.PHONY: help setup build run test test-python fmt fmt-check clippy check check-patches build-smoke smoke-x11 smoke-wayland smoke-tasks perf-search perf-tasks fuzz-board perf-board package package-debug release-binary deb arch app dmg icons
 
 help:
 	@printf '%s\n' 'Wren development commands:' '  make setup          Fetch locked Rust/Python dependencies.' '  make run            Restore the last workspace, or show onboarding.' '  make run ARGS="--workspace /ABS/PATH"  Browse and autosave Markdown notes.' '  make run ARGS="--editor"  Launch the unsaved editor evaluation.' '  make check          Run formatting, Clippy, Rust, and Python unit tests.' '  make smoke-x11      Run real-window X11 acceptance under Xvfb.' '  make smoke-wayland  Run headless Wayland acceptance.' '  make perf-search    Measure release search and filesystem workloads.' '  make perf-tasks     Time the task index on the search workload, in release.' '  make fuzz-board     Run the board format property tests at full count, in release.' '  make perf-board     Time board parse, write and scene build, in release.' '  make smoke-x11 SMOKE_TESTS="PATHS"  Run only those test files.' '  make smoke-tasks   Run the task smoke files on both engines, with tasks off and on (DISPLAY_BACKEND=x11|wayland).' '  make package        Build a normal release executable and uninstalled native bundle.' '  make package-debug  Build the same bundle with a normal debug executable.' '  PACKAGE_OUTPUT=/new/path overrides the bundle output; existing outputs are never replaced.' '  make deb            Linux: build target/dist/wren_<version>_<arch>.deb with nfpm (native ARCH only).' '  make app            macOS: build and sign target/dist/macos/Wren.app (Developer ID if WREN_DEVELOPER_ID_IDENTITY is set).' '  make dmg            macOS: package that Wren.app as target/dist/Wren-<version>.dmg.' '  RELEASE_VERSION=X.Y.Z[-pre] names the release; it must equal the Cargo version.' '  make icons          Regenerate committed app icons from assets/icon/wren-icon.svg.' '  make icons ICON_COLORS="eyes=#FFAA00"  Recolor a role in the SVG, then regenerate.'
@@ -90,6 +92,19 @@ deb:
 	uv run --locked --group test python tools/package.py --binary "$(RELEASE_BINARY)" --system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr
 	WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)" "$(NFPM)" pkg --packager deb --config packaging/nfpm.yaml --target target/dist/
 	@ls -l target/dist/wren_*.deb
+
+# Arch Linux package from the same /usr tree tools/package.py stages. Works on
+# both Debian/Ubuntu CI runners and Arch/Omarchy hosts (no dpkg required).
+arch:
+	@[ -n "$(HOST_LINUX_ARCH)" ] || { echo "make arch supports x86_64 and aarch64 Linux hosts" >&2; exit 1; }
+	@[ "$(ARCH)" = "$(HOST_LINUX_ARCH)" ] || { echo "make arch builds natively: ARCH=$(ARCH) but this host is $(HOST_LINUX_ARCH)" >&2; exit 1; }
+	$(MAKE) release-binary
+	rm -rf target/deb-root
+	rm -f target/dist/wren-*.pkg.tar.zst
+	mkdir -p target/dist
+	uv run --locked --group test python tools/package.py --binary "$(RELEASE_BINARY)" --system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr
+	WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)" "$(NFPM)" pkg --packager archlinux --config packaging/nfpm.yaml --target target/dist/
+	@ls -l target/dist/wren-*.pkg.tar.zst
 
 app:
 	@[ "$$(uname -s)" = Darwin ] || { echo "make app builds Wren.app on macOS" >&2; exit 1; }

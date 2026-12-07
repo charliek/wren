@@ -22,13 +22,17 @@ class NameTests(unittest.TestCase):
     def test_stable_names(self):
         self.assertEqual(release_assets.deb_name("v0.1.0", "amd64"), "wren_0.1.0_amd64.deb")
         self.assertEqual(release_assets.deb_name("v0.1.0", "arm64"), "wren_0.1.0_arm64.deb")
+        self.assertEqual(release_assets.arch_name("v0.1.0", "x86_64"), "wren-0.1.0-1-x86_64.pkg.tar.zst")
+        self.assertEqual(release_assets.arch_name("v0.1.0", "aarch64"), "wren-0.1.0-1-aarch64.pkg.tar.zst")
         self.assertEqual(release_assets.dmg_name("v0.1.0"), "Wren-0.1.0.dmg")
 
     def test_prerelease_deb_replaces_only_the_first_hyphen_like_nfpm(self):
         self.assertEqual(release_assets.deb_name("v1.2.3-rc-2", "amd64"), "wren_1.2.3~rc-2_amd64.deb")
+        self.assertEqual(release_assets.arch_name("v1.2.3-rc-2", "x86_64"), "wren-1.2.3rc_2-1-x86_64.pkg.tar.zst")
         self.assertEqual(release_assets.dmg_name("v1.2.3-rc-2"), "Wren-1.2.3-rc-2.dmg")
         # GitHub stores the `~` as `.`.
         self.assertIn("wren_1.2.3.rc-2_amd64.deb", release_assets.expected_assets("v1.2.3-rc-2"))
+        self.assertIn("wren-1.2.3rc_2-1-x86_64.pkg.tar.zst", release_assets.expected_assets("v1.2.3-rc-2"))
 
     def test_invalid_tags_and_arches_are_rejected(self):
         for tag in ("0.1.0", "v0.1", "v01.0.0", "v0.1.0-", "v0.1.0+meta", "v0.1.0-rc..1", "refs/tags/v0.1.0"):
@@ -37,10 +41,20 @@ class NameTests(unittest.TestCase):
                     release_assets.dmg_name(tag)
         with self.assertRaisesRegex(ValueError, "architecture"):
             release_assets.deb_name("v0.1.0", "i386")
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            release_assets.arch_name("v0.1.0", "amd64")
 
-    def test_expected_set_is_both_debs_and_the_dmg(self):
-        self.assertEqual(release_assets.expected_assets("v0.1.0"),
-                         {"wren_0.1.0_amd64.deb", "wren_0.1.0_arm64.deb", "Wren-0.1.0.dmg"})
+    def test_expected_set_is_debs_arch_packages_and_the_dmg(self):
+        self.assertEqual(
+            release_assets.expected_assets("v0.1.0"),
+            {
+                "wren_0.1.0_amd64.deb",
+                "wren_0.1.0_arm64.deb",
+                "wren-0.1.0-1-x86_64.pkg.tar.zst",
+                "wren-0.1.0-1-aarch64.pkg.tar.zst",
+                "Wren-0.1.0.dmg",
+            },
+        )
 
 
 class CheckTests(unittest.TestCase):
@@ -74,6 +88,7 @@ class CheckTests(unittest.TestCase):
     def test_cli(self):
         script = str(ROOT / "tools/release_assets.py")
         for args, out in ((["deb-name", "v0.2.0-rc1", "arm64"], "wren_0.2.0~rc1_arm64.deb\n"),
+                          (["arch-name", "v0.2.0-rc1", "aarch64"], "wren-0.2.0rc1-1-aarch64.pkg.tar.zst\n"),
                           (["dmg-name", "v0.2.0"], "Wren-0.2.0.dmg\n")):
             result = subprocess.run([sys.executable, script, *args], capture_output=True, text=True, check=False)
             self.assertEqual((result.returncode, result.stdout), (0, out), result.stderr)
@@ -81,7 +96,7 @@ class CheckTests(unittest.TestCase):
         result = subprocess.run([sys.executable, script, "check", "v0.2.0"], input=good,
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("all 3 expected assets", result.stdout)
+        self.assertIn("all 5 expected assets", result.stdout)
         result = subprocess.run([sys.executable, script, "check", "v0.2.0"], input=good + "extra.txt\t9\n",
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 1)
