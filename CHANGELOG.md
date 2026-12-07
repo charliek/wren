@@ -13,6 +13,15 @@ version's section as its notes, and publishes to the apt repo. See
 
 ## [Unreleased]
 
+## v0.4.1 — 2026-12-06
+
+### Added
+
+- **Arch Linux packages.** Each release now carries `.pkg.tar.zst` packages
+  for `x86_64` and `aarch64`, alongside the `.deb`s and the macOS DMG, and
+  publishes them to `pkgs.stridelabs.ai`. A downloaded package installs with
+  `sudo pacman -U wren-*.pkg.tar.zst`.
+
 ## v0.4.0 — 2026-11-30
 
 ### Added
