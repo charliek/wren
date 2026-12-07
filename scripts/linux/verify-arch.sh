@@ -116,7 +116,12 @@ if [ "${CLEAN_INSTALL}" = "--clean-install" ]; then
   docker run --rm -e SONAMES="${sonames}" \
     -v "${WORK}/wren.pkg.tar.zst:/tmp/wren.pkg.tar.zst:ro" archlinux:latest bash -euo pipefail -c '
       pacman -Sy --noconfirm >/dev/null
-      install_out="$(pacman -U --noconfirm /tmp/wren.pkg.tar.zst 2>&1)"
+      rc=0
+      install_out="$(pacman -U --noconfirm /tmp/wren.pkg.tar.zst 2>&1)" || rc=$?
+      if [ "${rc}" -ne 0 ]; then
+        echo "${install_out}" >&2
+        exit "${rc}"
+      fi
       if grep -q "warning: directory permissions differ" <<<"${install_out}"; then
         echo "${install_out}" >&2
         echo "error: pacman reported directory permission warnings during install" >&2
