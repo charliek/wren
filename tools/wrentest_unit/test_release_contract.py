@@ -105,13 +105,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         linux, mac = self.jobs["linux"], self.jobs["mac"]
         self.assertIn('run: make deb ARCH="${{ matrix.arch }}" RELEASE_VERSION="${GITHUB_REF_NAME#v}"', linux)
         self.assertIn('scripts/linux/verify-deb.sh "${deb}" "${GITHUB_REF_NAME#v}" --clean-install', linux)
+        self.assertIn('run: make arch ARCH="${{ matrix.arch }}" RELEASE_VERSION="${GITHUB_REF_NAME#v}"', linux)
+        self.assertIn('scripts/linux/verify-arch.sh "${arch_pkg}" "${GITHUB_REF_NAME#v}" --clean-install', linux)
         self.assertIn('run: make app RELEASE_VERSION="${GITHUB_REF_NAME#v}"', mac)
         self.assertIn('run: make dmg RELEASE_VERSION="${GITHUB_REF_NAME#v}"', mac)
         self.assertEqual(set(re.findall(r"- \{ runner: ([\w.-]+), +arch: (\w+),", linux)),
                          {("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")})
         self.assertRegex(mac, r"(?m)^    runs-on: macos-\d+")
         self.assertIn('lipo "${APP}/Contents/MacOS/wren" -verify_arch arm64', mac)
-        for target in ("release-binary", "deb", "app", "dmg"):
+        for target in ("release-binary", "deb", "arch", "app", "dmg"):
             self.assertRegex(self.makefile, rf"(?m)^{target}:")
         for path in set(re.findall(r"\b(?:tools|scripts|packaging)/[\w./-]+", self.source + self.makefile)):
             path = path.rstrip(".")
@@ -120,14 +122,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertTrue(os.access(ROOT / path, os.X_OK), path)
 
     def test_release_targets_build_from_package_py_with_the_release_version(self):
-        deb, app = make_target(self.makefile, "deb"), make_target(self.makefile, "app")
-        self.assertIn('--system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr', deb)
-        self.assertIn('WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)"', deb)
-        self.assertIn("--config packaging/nfpm.yaml", deb)
+        deb, arch, app = make_target(self.makefile, "deb"), make_target(self.makefile, "arch"), make_target(self.makefile, "app")
+        for block in (deb, arch):
+            self.assertIn('--system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr', block)
+            self.assertIn('WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)"', block)
+            self.assertIn("--config packaging/nfpm.yaml", block)
+        self.assertIn("--packager deb", deb)
+        self.assertIn("--packager archlinux", arch)
         self.assertIn('--release-version "$(RELEASE_VERSION)" --output target/dist/macos/Wren.app', app)
         self.assertIn("scripts/macos/sign-app.sh target/dist/macos/Wren.app", app)
         self.assertIn('"target/dist/Wren-$(RELEASE_VERSION).dmg"', make_target(self.makefile, "dmg"))
-        for block in (deb, app):
+        for block in (deb, arch, app):
             self.assertIn("$(MAKE) release-binary", block)
         self.assertIn("cargo build --locked --release -p wren-iced", make_target(self.makefile, "release-binary"))
 
@@ -216,11 +221,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # resolves in a clean container) must come from a declared Depends.
         verify = (ROOT / "scripts/linux/verify-deb.sh").read_text()
         self.assertEqual(set(re.search(r'(?m)^  sonames="([^"]+)"$', verify)[1].split()), set(DLOPENED))
+        verify_arch = (ROOT / "scripts/linux/verify-arch.sh").read_text()
+        self.assertEqual(set(re.search(r'(?m)^  sonames="([^"]+)"$', verify_arch)[1].split()), set(DLOPENED))
         depends = yaml_list(nfpm, "depends")
         self.assertIn("libc6 (>= 2.35)", depends)
         self.assertEqual({entry.split(" ", 1)[0] for entry in depends} - {"libc6", "libgcc-s1"},
                          set(DLOPENED.values()))
         self.assertEqual(set(yaml_list(nfpm, "recommends")), {"libvulkan1", "mesa-vulkan-drivers", "xdg-desktop-portal"})
+        self.assertIn("\noverrides:\n  archlinux:\n    depends:\n", nfpm)
 
 
 class SanityCheckWorkflowTests(unittest.TestCase):

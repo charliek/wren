@@ -33,12 +33,16 @@ That's it. Everything else is automatic (after the [one-time setup](#one-time-gi
      `gh release create --draft` (`--prerelease` for `vX.Y.Z-…` tags)
    - `linux` (amd64 on `ubuntu-24.04`, arm64 on `ubuntu-24.04-arm`, each
      native): `make deb` builds the release binary, `tools/package.py
-     --system-layout` stages the `/usr` tree, nfpm packages it as
+     --system-layout` stages the `/usr` tree, and nfpm packages it as
      `wren_X.Y.Z_<arch>.deb` (`packaging/nfpm.yaml`).
      `scripts/linux/verify-deb.sh --clean-install` checks the control fields
      and payload, validates the desktop entry, and installs the package into a
      clean `ubuntu:24.04` container where every library the binary dlopens
-     must resolve. Then it uploads the `.deb`.
+     must resolve, then uploads the `.deb`. `make arch` packages the same
+     staged tree as `wren-X.Y.Z-1-<x86_64|aarch64>.pkg.tar.zst`,
+     `scripts/linux/verify-arch.sh --clean-install` verifies `.PKGINFO`,
+     payload, desktop entry, and clean `archlinux:latest` `pacman -U` closure
+     (on x86_64), and uploads the `.pkg.tar.zst`.
    - `mac` (`macos-26`, Apple silicon): stages Sparkle
      (`third_party/sparkle/fetch.sh`) and checks that `SPARKLE_ED_PRIVATE_KEY`
      is the private half of the committed public key
@@ -54,13 +58,15 @@ That's it. Everything else is automatic (after the [one-time setup](#one-time-gi
      they exist the DMG is ad-hoc signed, carries `FIRST-LAUNCH.txt`, and the
      release body gets the Gatekeeper-bypass note.
    - **`publish-release`**: `tools/release_assets.py check` asserts the draft
-     holds exactly the amd64 `.deb`, the arm64 `.deb` and the DMG, each named
-     for the tag and at least 1 MiB, and nothing else; then flips the draft
-     public. **This is the only irreversible step in the pipeline.**
+     holds exactly the amd64 `.deb`, arm64 `.deb`, x86_64 `.pkg.tar.zst`,
+     aarch64 `.pkg.tar.zst`, and the DMG, each named for the tag and at least
+     1 MiB, and nothing else; then flips the draft public. **This is the only
+     irreversible step in the pipeline.**
    - `dispatch-apt-charliek`: fires a `repository_dispatch` at
-     `charliek/apt-charliek` so the `.deb`s land on `apt.stridelabs.ai`, with
-     a release-bot App token scoped to that repo. Skipped for prereleases
-     (the receiver tracks `include_prerelease: false`).
+     `charliek/apt-charliek` so the `.deb`s land on `apt.stridelabs.ai` and
+     the Arch `.pkg.tar.zst`s land on `pkgs.stridelabs.ai`, with a release-bot
+     App token scoped to that repo. Skipped for prereleases (the receiver
+     tracks `include_prerelease: false`).
    - `appcast`: checks the public DMG link resolves, adds the release to
      `packaging/macos/appcast.xml` (`tools/update_appcast.py`), and pushes
      that one file to `main` as the release bot. Skipped for prereleases.

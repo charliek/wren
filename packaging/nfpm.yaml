@@ -63,6 +63,23 @@ recommends:
   - mesa-vulkan-drivers
   - xdg-desktop-portal
 
+overrides:
+  archlinux:
+    depends:
+      - glibc
+      - gcc-libs
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
+      - libx11
+      - libxcb
+      - libxcursor
+      - libxi
+      - libglvnd
+    recommends:
+      - vulkan-icd-loader
+      - xdg-desktop-portal
+
 contents:
   # The whole staged /usr tree. Directory entries (/usr, /usr/share, ...) carry
   # the stage's 0755 modes, as any dpkg-built package's do.
