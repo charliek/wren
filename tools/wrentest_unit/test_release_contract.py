@@ -126,8 +126,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for block in (deb, arch):
             self.assertIn('--system-layout --release-version "$(RELEASE_VERSION)" --output target/deb-root/usr', block)
             self.assertIn('WREN_DEB_VERSION="$(RELEASE_VERSION)" WREN_DEB_ARCH="$(ARCH)"', block)
-            self.assertIn("--config packaging/nfpm.yaml", block)
+        self.assertIn("--config packaging/nfpm.yaml", deb)
         self.assertIn("--packager deb", deb)
+        self.assertIn("python3 tools/arch_nfpm.py packaging/nfpm.yaml target/deb-root/usr target/arch-nfpm.yaml", arch)
+        self.assertIn("--config target/arch-nfpm.yaml", arch)
         self.assertIn("--packager archlinux", arch)
         self.assertIn('--release-version "$(RELEASE_VERSION)" --output target/dist/macos/Wren.app', app)
         self.assertIn("scripts/macos/sign-app.sh target/dist/macos/Wren.app", app)
